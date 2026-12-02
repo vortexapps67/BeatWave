@@ -17,9 +17,25 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Air
+import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.DarkMode
+import androidx.compose.material.icons.rounded.Favorite
+import androidx.compose.material.icons.rounded.LocalFireDepartment
+import androidx.compose.material.icons.rounded.MusicNote
+import androidx.compose.material.icons.rounded.Schedule
+import androidx.compose.material.icons.rounded.WaterDrop
+import androidx.compose.material.icons.rounded.WbSunny
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -41,6 +57,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -54,6 +71,27 @@ import com.beatwave.music.ui.screens.settings.LyricsPosition
 import com.beatwave.music.utils.rememberPreference
 import kotlinx.coroutines.isActive as coroutineIsActive
 import kotlin.math.abs
+import kotlin.math.min
+
+private val stickerRules: List<Pair<Regex, ImageVector>> = listOf(
+    Regex("\\b(night|nights|moon|moonlight|midnight|dark|darkness|shadow|shadows|dream|dreams|sleep)\\b", RegexOption.IGNORE_CASE) to Icons.Rounded.DarkMode,
+    Regex("\\b(star|stars|shine|shining|spark|sparkle|magic|glow|bright|angel|heaven|sky)\\b", RegexOption.IGNORE_CASE) to Icons.Rounded.AutoAwesome,
+    Regex("\\b(love|heart|hearts|kiss|kissing|darling|baby|forever|mine|feel|feeling)\\b", RegexOption.IGNORE_CASE) to Icons.Rounded.Favorite,
+    Regex("\\b(fire|flame|flames|burn|burning|hot|heat|wild|lit)\\b", RegexOption.IGNORE_CASE) to Icons.Rounded.LocalFireDepartment,
+    Regex("\\b(rain|raining|tears|tear|cry|crying|ocean|sea|waves|wave|water|river|drown)\\b", RegexOption.IGNORE_CASE) to Icons.Rounded.WaterDrop,
+    Regex("\\b(music|song|sing|singing|melody|dance|dancing|beat|rhythm|groove|vibe)\\b", RegexOption.IGNORE_CASE) to Icons.Rounded.MusicNote,
+    Regex("\\b(sun|sunshine|sunny|morning|dawn|daylight|golden|summer|light)\\b", RegexOption.IGNORE_CASE) to Icons.Rounded.WbSunny,
+    Regex("\\b(time|clock|hour|hours|minute|minutes|second|seconds|wait|waiting|late|yesterday|tomorrow)\\b", RegexOption.IGNORE_CASE) to Icons.Rounded.Schedule,
+    Regex("\\b(wind|breeze|breath|breathe|air|fly|flying|wings|clouds|cloud|float)\\b", RegexOption.IGNORE_CASE) to Icons.Rounded.Air
+)
+
+/**
+ * Resolves a single contextual micro-sticker icon for a lyric line using whole-word regex matching.
+ */
+fun resolveLyricSticker(text: String): ImageVector? {
+    if (text.isBlank()) return null
+    return stickerRules.firstOrNull { (regex, _) -> regex.containsMatchIn(text) }?.second
+}
 
 /**
  * Fisheye Lyrics — clean cylindrical perspective with word-level pill highlights.
@@ -97,6 +135,7 @@ fun FisheyeLyricsLine(
     isSelectionModeActive: Boolean,
     isAutoScrollActive: Boolean,
     expressiveAccent: Color,
+    previousLineText: String? = null,
     modifier: Modifier = Modifier
 ) {
     val (appleMusicLyricsBlur) = rememberPreference(AppleMusicLyricsBlurKey, true)
@@ -235,6 +274,8 @@ fun FisheyeLyricsLine(
             if (words.isEmpty()) {
                 listOf(Triple(entry.text, 0L, activeDuration))
             } else {
+                // Cap the proportional sweep window so long instrumental gaps don't stretch a single line's word highlight
+                val sweepDuration = min(activeDuration, (words.size * 480L).coerceIn(1200L, 4800L))
                 val totalChars = entry.text.length
                 var accumulatedTime = 0L
                 words.mapIndexed { index, word ->
@@ -242,7 +283,7 @@ fun FisheyeLyricsLine(
                     val includeSpace = index < words.size - 1
                     val charCount = if (includeSpace) wordLength + 1 else wordLength
                     val wordStart = accumulatedTime
-                    val wordDur = if (totalChars > 0) (activeDuration * charCount.toFloat() / totalChars).toLong() else activeDuration
+                    val wordDur = if (totalChars > 0) (sweepDuration * charCount.toFloat() / totalChars).toLong() else sweepDuration
                     val wordEnd = wordStart + wordDur
                     accumulatedTime += wordDur
                     Triple(word, wordStart, wordEnd)
@@ -315,10 +356,47 @@ fun FisheyeLyricsLine(
     val sungPillText = Color.White                      // white text inside frosted pill
     val upcomingText = Color.White.copy(alpha = 0.55f)  // faded text for upcoming words
 
+    // ─── Contextual micro-sticker resolution (max 1 per line, anti-clutter) ─
+    val lineSticker = remember(entry.text, entry.isBackground, previousLineText) {
+        if (entry.isBackground) {
+            null
+        } else {
+            val candidate = resolveLyricSticker(entry.text)
+            val prevSticker = previousLineText?.let { resolveLyricSticker(it) }
+            if (candidate != null && candidate != prevSticker) candidate else null
+        }
+    }
+    val isShortLine = wordData.size <= 2
+    val stickerScale by animateFloatAsState(
+        targetValue = if (isActive) 1.05f else 0.85f,
+        animationSpec = spring(
+            dampingRatio = Spring.DampingRatioMediumBouncy,
+            stiffness = Spring.StiffnessMediumLow
+        ),
+        label = "stickerScale"
+    )
+
     Column(
         modifier = itemModifier,
         horizontalAlignment = agentAlignment
     ) {
+        // Short 1-2 word lines: render micro-sticker centered above the line
+        if (lineSticker != null && isShortLine) {
+            Icon(
+                imageVector = lineSticker,
+                contentDescription = null,
+                tint = Color.White.copy(alpha = if (isActive) 0.92f else 0.45f),
+                modifier = Modifier
+                    .padding(bottom = 4.dp)
+                    .size(if (isActive) 20.dp else 16.dp)
+                    .graphicsLayer {
+                        this.scaleX = stickerScale
+                        this.scaleY = stickerScale
+                        this.transformOrigin = TransformOrigin.Center
+                    }
+            )
+        }
+
         FlowRow(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(
@@ -388,9 +466,9 @@ fun FisheyeLyricsLine(
                     else -> upcomingText
                 }
 
-                // ── Word scale: smooth spring pop (1.05f) when actively singing ──
+                // ── Word scale & vertical lift: smooth spring pop (1.06f) & -2.dp lift when actively singing ──
                 val wordScaleTarget = when {
-                    isActive && isSinging -> 1.05f
+                    isActive && isSinging -> 1.06f
                     else -> 1f
                 }
                 val wordScale by animateFloatAsState(
@@ -401,6 +479,14 @@ fun FisheyeLyricsLine(
                     ),
                     label = "wordScale"
                 )
+                val wordLiftPx by animateFloatAsState(
+                    targetValue = if (isActive && isSinging) -2f * density else 0f,
+                    animationSpec = spring(
+                        dampingRatio = Spring.DampingRatioMediumBouncy,
+                        stiffness = Spring.StiffnessMediumLow
+                    ),
+                    label = "wordLift"
+                )
 
                 // ── Pill background color ──
                 val pillColor = if (pillBgAlpha > 0.01f) {
@@ -409,52 +495,100 @@ fun FisheyeLyricsLine(
                     Color.Transparent
                 }
 
-                // ── Render word ──
-                Box(
+                // ── Render word + left-to-right progress bar underline ──
+                Column(
                     modifier = Modifier
+                        .width(IntrinsicSize.Max)
                         .graphicsLayer {
+                            this.translationY = wordLiftPx
                             this.scaleX = wordScale
                             this.scaleY = wordScale
                             this.transformOrigin = TransformOrigin.Center
-                        }
-                        .drawBehind {
-                            if (glowAlpha > 0.01f) {
-                                val radius = size.height / 2f
-                                val spreadOuter = 4.dp.toPx()
-                                val spreadInner = 2.dp.toPx()
-                                drawRoundRect(
-                                    color = Color.White.copy(alpha = 0.14f * glowAlpha),
-                                    topLeft = Offset(-spreadOuter, -spreadOuter),
-                                    size = Size(size.width + spreadOuter * 2f, size.height + spreadOuter * 2f),
-                                    cornerRadius = CornerRadius(radius + spreadOuter, radius + spreadOuter)
-                                )
-                                drawRoundRect(
-                                    color = Color.White.copy(alpha = 0.24f * glowAlpha),
-                                    topLeft = Offset(-spreadInner, -spreadInner),
-                                    size = Size(size.width + spreadInner * 2f, size.height + spreadInner * 2f),
-                                    cornerRadius = CornerRadius(radius + spreadInner, radius + spreadInner)
-                                )
-                            }
-                        }
-                        .clip(RoundedCornerShape(50)) // fully rounded capsule
-                        .background(pillColor)
-                        .padding(
-                            horizontal = if (pillBgAlpha > 0.05f) 10.dp else 3.dp,
-                            vertical = if (pillBgAlpha > 0.05f) 3.dp else 1.dp
-                        )
+                        },
+                    horizontalAlignment = Alignment.CenterHorizontally
                 ) {
-                    Text(
-                        text = wordText,
-                        fontSize = baseFontSize,
-                        style = TextStyle(
-                            color = wordTextColor,
-                            fontWeight = if (isActive) FontWeight.Black else FontWeight.ExtraBold,
-                            letterSpacing = 0.2.sp,
-                            lineHeight = baseLineHeight,
-                            textAlign = agentTextAlign
+                    Box(
+                        modifier = Modifier
+                            .drawBehind {
+                                if (glowAlpha > 0.01f) {
+                                    val radius = size.height / 2f
+                                    val spreadOuter = 4.dp.toPx()
+                                    val spreadInner = 2.dp.toPx()
+                                    drawRoundRect(
+                                        color = Color.White.copy(alpha = 0.14f * glowAlpha),
+                                        topLeft = Offset(-spreadOuter, -spreadOuter),
+                                        size = Size(size.width + spreadOuter * 2f, size.height + spreadOuter * 2f),
+                                        cornerRadius = CornerRadius(radius + spreadOuter, radius + spreadOuter)
+                                    )
+                                    drawRoundRect(
+                                        color = Color.White.copy(alpha = 0.24f * glowAlpha),
+                                        topLeft = Offset(-spreadInner, -spreadInner),
+                                        size = Size(size.width + spreadInner * 2f, size.height + spreadInner * 2f),
+                                        cornerRadius = CornerRadius(radius + spreadInner, radius + spreadInner)
+                                    )
+                                }
+                            }
+                            .clip(RoundedCornerShape(50)) // fully rounded capsule
+                            .background(pillColor)
+                            .padding(
+                                horizontal = if (pillBgAlpha > 0.05f) 10.dp else 3.dp,
+                                vertical = if (pillBgAlpha > 0.05f) 3.dp else 1.dp
+                            )
+                    ) {
+                        Text(
+                            text = wordText,
+                            fontSize = baseFontSize,
+                            style = TextStyle(
+                                color = wordTextColor,
+                                fontWeight = if (isActive) FontWeight.Black else FontWeight.ExtraBold,
+                                letterSpacing = 0.2.sp,
+                                lineHeight = baseLineHeight,
+                                textAlign = agentTextAlign
+                            )
                         )
-                    )
+                    }
+
+                    // Crisp left-to-right progress bar underline beneath the active word
+                    Box(
+                        modifier = Modifier
+                            .padding(top = 2.dp, start = 6.dp, end = 6.dp)
+                            .fillMaxWidth()
+                            .height(2.dp)
+                            .clip(RoundedCornerShape(50))
+                            .background(
+                                if (isSynced && isActive && isSinging) Color.White.copy(alpha = 0.25f)
+                                else Color.Transparent
+                            )
+                    ) {
+                        if (isSynced && isActive && isSinging) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxHeight()
+                                    .fillMaxWidth(progress.coerceIn(0f, 1f))
+                                    .clip(RoundedCornerShape(50))
+                                    .background(Color.White)
+                            )
+                        }
+                    }
                 }
+            }
+
+            // Longer lines: render micro-sticker cleanly inline at the end of the line
+            if (lineSticker != null && !isShortLine) {
+                Icon(
+                    imageVector = lineSticker,
+                    contentDescription = null,
+                    tint = Color.White.copy(alpha = if (isActive) 0.92f else 0.45f),
+                    modifier = Modifier
+                        .align(Alignment.CenterVertically)
+                        .padding(start = 2.dp, bottom = 4.dp)
+                        .size(if (isActive) 20.dp else 16.dp)
+                        .graphicsLayer {
+                            this.scaleX = stickerScale
+                            this.scaleY = stickerScale
+                            this.transformOrigin = TransformOrigin.Center
+                        }
+                )
             }
         }
 

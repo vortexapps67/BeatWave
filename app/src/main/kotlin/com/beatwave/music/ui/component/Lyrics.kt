@@ -1126,6 +1126,7 @@ fun Lyrics(
                             isSelectionModeActive = isSelectionModeActive,
                             isSelected = isSelected,
                             expressiveAccent = expressiveAccent,
+                            previousLineText = lines.getOrNull(index - 1)?.text,
                             onClick = {
                                 if (isSelectionModeActive) {
                                     if (isSelected) {
