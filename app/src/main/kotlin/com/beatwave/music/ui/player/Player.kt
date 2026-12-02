@@ -21,6 +21,7 @@ import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.LinearOutSlowInEasing
 import androidx.compose.animation.core.animateDpAsState
@@ -90,10 +91,12 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -127,6 +130,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.ColorMatrix
 import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.toArgb
@@ -312,6 +316,22 @@ private const val VideoLoopBucketMs = 100L
 
 /** Upper bound on waiting for the player sheet before opening the queue inside it. */
 private const val PARENT_SHEET_SETTLE_TIMEOUT_MS = 1_000L
+
+@Composable
+private fun rememberPressScale(
+    interactionSource: MutableInteractionSource,
+    pressedScale: Float = 0.90f,
+): State<Float> {
+    val isPressed by interactionSource.collectIsPressedAsState()
+    return animateFloatAsState(
+        targetValue = if (isPressed) pressedScale else 1f,
+        animationSpec = spring(
+            dampingRatio = Spring.DampingRatioMediumBouncy,
+            stiffness = Spring.StiffnessMedium,
+        ),
+        label = "tactilePressScale",
+    )
+}
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
 @Composable
@@ -1238,6 +1258,20 @@ fun BottomSheetPlayer(
             ) {
                 // Secondary dynamic layers (Artwork Blur, Mesh, Canvas) render ON TOP 
                 // of the glass material base if enabled.
+                val ambientBackgroundScale: State<Float> = if (isPlaying && !state.isCollapsed && backgroundVisible) {
+                    val infiniteTransition = rememberInfiniteTransition(label = "ambientBackgroundBreathing")
+                    infiniteTransition.animateFloat(
+                        initialValue = 1.0f,
+                        targetValue = 1.035f,
+                        animationSpec = infiniteRepeatable(
+                            animation = tween(durationMillis = 8000, easing = FastOutSlowInEasing),
+                            repeatMode = RepeatMode.Reverse,
+                        ),
+                        label = "ambientBackgroundScale",
+                    )
+                } else {
+                    remember { mutableFloatStateOf(1f) }
+                }
                 when (playerBackground) {
                     PlayerBackgroundStyle.BLUR -> {
                         AnimatedContent(
@@ -1248,7 +1282,14 @@ fun BottomSheetPlayer(
                             label = "blurBackground"
                         ) { thumbnailUrl ->
                             if (thumbnailUrl != null) {
-                                Box(modifier = Modifier.graphicsLayer { alpha = backgroundAlpha() }) {
+                                Box(
+                                    modifier = Modifier.graphicsLayer {
+                                        alpha = backgroundAlpha()
+                                        val s = ambientBackgroundScale.value
+                                        scaleX = s
+                                        scaleY = s
+                                    }
+                                ) {
                                     // Modifier.blur is a no-op below API 31 (RenderEffect isn't
                                     // available) — without this gate, old Android shows the raw
                                     // 160x160 crop stretched to fill the screen, unblurred and
@@ -1308,7 +1349,12 @@ fun BottomSheetPlayer(
                                 Box(
                                     Modifier
                                         .fillMaxSize()
-                                        .graphicsLayer { alpha = backgroundAlpha() }
+                                        .graphicsLayer {
+                                            alpha = backgroundAlpha()
+                                            val s = ambientBackgroundScale.value
+                                            scaleX = s
+                                            scaleY = s
+                                        }
                                         .background(Brush.verticalGradient(colorStops = gradientColorStops))
                                         .background(Color.Black.copy(alpha = 0.2f))
                                 )
@@ -1486,7 +1532,12 @@ fun BottomSheetPlayer(
                                 Box(
                                     modifier = Modifier
                                         .fillMaxSize()
-                                        .graphicsLayer { alpha = backgroundAlpha() }
+                                        .graphicsLayer {
+                                            alpha = backgroundAlpha()
+                                            val s = ambientBackgroundScale.value
+                                            scaleX = s
+                                            scaleY = s
+                                        }
                                 ) {
                                     // Layer 1: Full-Screen Blurred Background. Modifier.blur is a
                                     // no-op below API 31 — an unblurred 48x48 crop stretched full
@@ -1867,6 +1918,11 @@ fun BottomSheetPlayer(
             PlayerV2(state = state, navController = navController, modifier = Modifier)
             return@BottomSheet
         }
+        // Compact tab view forces the stacked (mobile-style) branch below even on a
+        // physically-landscape/wide screen — that's the whole point of the setting:
+        // no side-by-side thumbnail, controls centered underneath like on phone.
+        val forceStackedPlayerLayout = LocalTabView.current && compactPlayerInTabView
+        val isWideLandscape = isLandscapeLayout && !forceStackedPlayerLayout
         val controlsContent: @Composable ColumnScope.(MediaMetadata) -> Unit = { mediaMetadata ->
             val playPauseRoundness by animateDpAsState(
                 targetValue = if (isPlaying) 24.dp else 36.dp,
@@ -1969,8 +2025,17 @@ fun BottomSheetPlayer(
                     ) { title ->
                         Text(
                             text = title,
-                            style = MaterialTheme.typography.titleLarge,
-                            fontWeight = FontWeight.Bold,
+                            style = MaterialTheme.typography.titleLarge.copy(
+                                fontSize = if (isWideLandscape) 22.sp else 25.sp,
+                                lineHeight = if (isWideLandscape) 27.sp else 30.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                letterSpacing = (-0.5).sp,
+                                shadow = Shadow(
+                                    color = Color.Black.copy(alpha = 0.28f),
+                                    offset = Offset(0f, 2f),
+                                    blurRadius = 8f,
+                                ),
+                            ),
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                             color = TextBackgroundColor,
@@ -2008,11 +2073,19 @@ fun BottomSheetPlayer(
                         if (mediaMetadata.explicit) MIcon.Explicit()
 
                         if (mediaMetadata.artists.any { it.name.isNotBlank() }) {
+                            val artistFontSize = if (isWideLandscape) 16.sp else 18.sp
                             val annotatedString = buildAnnotatedString {
                                 mediaMetadata.artists.forEachIndexed { index, artist ->
                                     val tag = "artist_${artist.id.orEmpty()}"
                                     pushStringAnnotation(tag = tag, annotation = artist.id.orEmpty())
-                                    withStyle(SpanStyle(color = TextBackgroundColor, fontSize = 16.sp)) {
+                                    withStyle(
+                                        SpanStyle(
+                                            color = TextBackgroundColor.copy(alpha = 0.80f),
+                                            fontSize = artistFontSize,
+                                            fontWeight = FontWeight.SemiBold,
+                                            letterSpacing = (-0.2).sp,
+                                        )
+                                    ) {
                                         append(artist.name)
                                     }
                                     pop()
@@ -2030,7 +2103,17 @@ fun BottomSheetPlayer(
                                 var clickOffset by remember { mutableStateOf<Offset?>(null) }
                                 Text(
                                     text = annotatedString,
-                                    style = MaterialTheme.typography.titleMedium.copy(color = TextBackgroundColor),
+                                    style = MaterialTheme.typography.titleMedium.copy(
+                                        color = TextBackgroundColor.copy(alpha = 0.80f),
+                                        fontSize = artistFontSize,
+                                        fontWeight = FontWeight.SemiBold,
+                                        letterSpacing = (-0.2).sp,
+                                        shadow = Shadow(
+                                            color = Color.Black.copy(alpha = 0.22f),
+                                            offset = Offset(0f, 1.5f),
+                                            blurRadius = 6f,
+                                        ),
+                                    ),
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                     onTextLayout = { layoutResult = it },
@@ -2121,6 +2204,8 @@ fun BottomSheetPlayer(
                     ) {
                         AnimatedContent(targetState = showInlineLyrics, label = "DownloadButton") { showLyrics ->
                             if (showLyrics) {
+                                val fullscreenInteraction = remember { MutableInteractionSource() }
+                                val fullscreenScale = rememberPressScale(fullscreenInteraction, pressedScale = 0.88f)
                                 FilledIconButton(
                                     onClick = {
                                         isFullScreen = !isFullScreen
@@ -2131,11 +2216,18 @@ fun BottomSheetPlayer(
                                         if (oneTapFullscreenLyrics && !isFullScreen) showInlineLyrics = false
                                     },
                                     shape = shareShape,
+                                    interactionSource = fullscreenInteraction,
                                     colors = IconButtonDefaults.filledIconButtonColors(
                                         containerColor = textButtonColor,
                                         contentColor = iconButtonColor,
                                     ),
-                                    modifier = Modifier.size(42.dp),
+                                    modifier = Modifier
+                                        .size(42.dp)
+                                        .graphicsLayer {
+                                            val s = fullscreenScale.value
+                                            scaleX = s
+                                            scaleY = s
+                                        },
                                 ) {
                                     Icon(
                                         painter = painterResource(R.drawable.fullscreen),
@@ -2144,6 +2236,8 @@ fun BottomSheetPlayer(
                                     )
                                 }
                             } else {
+                                val downloadInteraction = remember { MutableInteractionSource() }
+                                val downloadScale = rememberPressScale(downloadInteraction, pressedScale = 0.88f)
                                 FilledIconButton(
                                     onClick = {
                                         mediaMetadata?.let { meta ->
@@ -2177,11 +2271,18 @@ fun BottomSheetPlayer(
                                         }
                                     },
                                     shape = shareShape,
+                                    interactionSource = downloadInteraction,
                                     colors = IconButtonDefaults.filledIconButtonColors(
                                         containerColor = textButtonColor,
                                         contentColor = iconButtonColor,
                                     ),
-                                    modifier = Modifier.size(42.dp),
+                                    modifier = Modifier
+                                        .size(42.dp)
+                                        .graphicsLayer {
+                                            val s = downloadScale.value
+                                            scaleX = s
+                                            scaleY = s
+                                        },
                                 ) {
                                     when (download?.state) {
                                         Download.STATE_COMPLETED -> {
@@ -2211,6 +2312,8 @@ fun BottomSheetPlayer(
                         AnimatedContent(targetState = showInlineLyrics, label = "LikeButton") { showLyrics ->
                             if (showLyrics) {
                                 val currentLyrics by playerConnection.currentLyrics.collectAsStateWithLifecycle(initialValue =null)
+                                val lyricsMenuInteraction = remember { MutableInteractionSource() }
+                                val lyricsMenuScale = rememberPressScale(lyricsMenuInteraction, pressedScale = 0.88f)
                                 FilledIconButton(
                                     onClick = {
                                         menuState.show {
@@ -2230,11 +2333,18 @@ fun BottomSheetPlayer(
                                         }
                                     },
                                     shape = favShape,
+                                    interactionSource = lyricsMenuInteraction,
                                     colors = IconButtonDefaults.filledIconButtonColors(
                                         containerColor = textButtonColor,
                                         contentColor = iconButtonColor,
                                     ),
-                                    modifier = Modifier.size(42.dp),
+                                    modifier = Modifier
+                                        .size(42.dp)
+                                        .graphicsLayer {
+                                            val s = lyricsMenuScale.value
+                                            scaleX = s
+                                            scaleY = s
+                                        },
                                 ) {
                                     PlayerGlyph(
                                         slot = PlayerIconSlot.MORE,
@@ -2244,14 +2354,23 @@ fun BottomSheetPlayer(
                                     )
                                 }
                             } else {
+                                val likeInteraction = remember { MutableInteractionSource() }
+                                val likeScale = rememberPressScale(likeInteraction, pressedScale = 0.88f)
                                 FilledIconButton(
                                     onClick = playerConnection::toggleLike,
                                     shape = favShape,
+                                    interactionSource = likeInteraction,
                                     colors = IconButtonDefaults.filledIconButtonColors(
                                         containerColor = textButtonColor,
                                         contentColor = iconButtonColor,
                                     ),
-                                    modifier = Modifier.size(42.dp),
+                                    modifier = Modifier
+                                        .size(42.dp)
+                                        .graphicsLayer {
+                                            val s = likeScale.value
+                                            scaleX = s
+                                            scaleY = s
+                                        },
                                 ) {
                                     PlayerGlyph(
                                         slot = if (currentSong?.song?.liked == true)
@@ -2554,6 +2673,12 @@ fun BottomSheetPlayer(
 
             Spacer(Modifier.height(4.dp))
 
+            val timestampStyle = MaterialTheme.typography.labelMedium.copy(
+                fontWeight = FontWeight.SemiBold,
+                fontFeatureSettings = "tnum",
+                letterSpacing = 0.2.sp,
+            )
+
             Row(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
@@ -2564,8 +2689,8 @@ fun BottomSheetPlayer(
             ) {
                 Text(
                     text = makeTimeString(sliderPosition ?: effectivePosition),
-                    style = MaterialTheme.typography.labelMedium,
-                    color = TextBackgroundColor,
+                    style = timestampStyle,
+                    color = TextBackgroundColor.copy(alpha = 0.85f),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -2618,6 +2743,7 @@ fun BottomSheetPlayer(
                                         style = MaterialTheme.typography.labelSmall.copy(
                                             fontSize = 10.sp,
                                             fontWeight = FontWeight.Bold,
+                                            fontFeatureSettings = "tnum",
                                             letterSpacing = 1.5.sp
                                         ),
                                         color = TextBackgroundColor.copy(alpha = 0.8f),
@@ -2727,8 +2853,8 @@ fun BottomSheetPlayer(
 
                 Text(
                     text = if (duration != C.TIME_UNSET) makeTimeString(duration) else "",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = TextBackgroundColor,
+                    style = timestampStyle,
+                    color = TextBackgroundColor.copy(alpha = 0.85f),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -2779,6 +2905,10 @@ fun BottomSheetPlayer(
                             val isBackPressed by backInteractionSource.collectIsPressedAsState()
                             val isNextPressed by nextInteractionSource.collectIsPressedAsState()
 
+                            val backScale = rememberPressScale(backInteractionSource, pressedScale = 0.92f)
+                            val playPauseScale = rememberPressScale(playPauseInteractionSource, pressedScale = 0.92f)
+                            val nextScale = rememberPressScale(nextInteractionSource, pressedScale = 0.92f)
+
                             val playPauseWeight by animateFloatAsState(
                                 targetValue = if (isPlayPausePressed) 1.9f else if (isBackPressed || isNextPressed) 1.1f else 1.3f,
                                 animationSpec = spring(
@@ -2819,6 +2949,11 @@ fun BottomSheetPlayer(
                                     .height(68.dp)
                                     .weight(backButtonWeight)
                                     .widthIn(min = 44.dp)
+                                    .graphicsLayer {
+                                        val s = backScale.value
+                                        scaleX = s
+                                        scaleY = s
+                                    }
                             ) {
                                 PlayerGlyph(
                                     slot = PlayerIconSlot.PREVIOUS,
@@ -2859,6 +2994,11 @@ fun BottomSheetPlayer(
                                     .height(68.dp)
                                     .weight(playPauseWeight)
                                     .widthIn(min = 44.dp)
+                                    .graphicsLayer {
+                                        val s = playPauseScale.value
+                                        scaleX = s
+                                        scaleY = s
+                                    }
                             ) {
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
@@ -2892,7 +3032,10 @@ fun BottomSheetPlayer(
                                         } else {
                                             if (effectiveIsPlaying) stringResource(R.string.pause) else stringResource(R.string.play)
                                         },
-                                        style = MaterialTheme.typography.titleMedium
+                                        style = MaterialTheme.typography.titleMedium.copy(
+                                            fontWeight = FontWeight.Bold,
+                                            letterSpacing = (-0.2).sp,
+                                        )
                                     )
                                 }
                             }
@@ -2912,6 +3055,11 @@ fun BottomSheetPlayer(
                                     .height(68.dp)
                                     .weight(nextButtonWeight)
                                     .widthIn(min = 44.dp)
+                                    .graphicsLayer {
+                                        val s = nextScale.value
+                                        scaleX = s
+                                        scaleY = s
+                                    }
                             ) {
                                 PlayerGlyph(
                                     slot = PlayerIconSlot.NEXT,
@@ -2949,19 +3097,40 @@ fun BottomSheetPlayer(
 //                                )
 //                            }
 
+                            val backClassicInteraction = remember { MutableInteractionSource() }
+                            val playPauseClassicInteraction = remember { MutableInteractionSource() }
+                            val nextClassicInteraction = remember { MutableInteractionSource() }
+
+                            val backClassicScale = rememberPressScale(backClassicInteraction, pressedScale = 0.86f)
+                            val playPauseClassicScale = rememberPressScale(playPauseClassicInteraction, pressedScale = 0.88f)
+                            val nextClassicScale = rememberPressScale(nextClassicInteraction, pressedScale = 0.86f)
+
                             Box(modifier = Modifier.weight(1f)) {
-                                ResizableIconButton(
-                                    slot = PlayerIconSlot.PREVIOUS,
-                                    icon = R.drawable.skip_previous_legacy,
-                                    enabled = canSkipPrevious && !isListenTogetherGuest,
-                                    color = TextBackgroundColor,
-                                    modifier =
-                                Modifier
-                                    .size(48.dp)
-                                    .align(Alignment.Center)
-                                    .alpha(if (isListenTogetherGuest) 0.5f else 1f),
-                                    onClick = playerConnection::seekToPrevious,
-                                )
+                                Box(
+                                    contentAlignment = Alignment.Center,
+                                    modifier = Modifier
+                                        .size(48.dp)
+                                        .align(Alignment.Center)
+                                        .graphicsLayer {
+                                            val s = backClassicScale.value
+                                            scaleX = s
+                                            scaleY = s
+                                        }
+                                        .alpha(if (canSkipPrevious && !isListenTogetherGuest) 1f else 0.5f)
+                                        .clickable(
+                                            interactionSource = backClassicInteraction,
+                                            indication = ripple(bounded = false),
+                                            enabled = canSkipPrevious && !isListenTogetherGuest,
+                                            onClick = playerConnection::seekToPrevious,
+                                        ),
+                                ) {
+                                    PlayerGlyph(
+                                        slot = PlayerIconSlot.PREVIOUS,
+                                        fallback = R.drawable.skip_previous_legacy,
+                                        tint = TextBackgroundColor,
+                                        modifier = Modifier.size(48.dp),
+                                    )
+                                }
                             }
 
                             Spacer(Modifier.width(8.dp))
@@ -2970,8 +3139,16 @@ fun BottomSheetPlayer(
                                 modifier =
                                 Modifier
                                     .size(100.dp) //100
+                                    .graphicsLayer {
+                                        val s = playPauseClassicScale.value
+                                        scaleX = s
+                                        scaleY = s
+                                    }
                                     .clip(RoundedCornerShape(playPauseRoundness))
-                                    .clickable {
+                                    .clickable(
+                                        interactionSource = playPauseClassicInteraction,
+                                        indication = ripple(bounded = true),
+                                    ) {
                                         if (isListenTogetherGuest) {
                                             playerConnection.toggleMute()
                                             return@clickable
@@ -3017,18 +3194,31 @@ fun BottomSheetPlayer(
                             Spacer(Modifier.width(8.dp))
 
                             Box(modifier = Modifier.weight(1f)) {
-                                ResizableIconButton(
-                                    slot = PlayerIconSlot.NEXT,
-                                    icon = R.drawable.fast_forward,
-                                    enabled = canSkipNext && !isListenTogetherGuest,
-                                    color = TextBackgroundColor,
-                                    modifier =
-                                Modifier
-                                    .size(48.dp)
-                                    .align(Alignment.Center)
-                                    .alpha(if (isListenTogetherGuest) 0.5f else 1f),
-                                    onClick = playerConnection::seekToNext,
-                                )
+                                Box(
+                                    contentAlignment = Alignment.Center,
+                                    modifier = Modifier
+                                        .size(48.dp)
+                                        .align(Alignment.Center)
+                                        .graphicsLayer {
+                                            val s = nextClassicScale.value
+                                            scaleX = s
+                                            scaleY = s
+                                        }
+                                        .alpha(if (canSkipNext && !isListenTogetherGuest) 1f else 0.5f)
+                                        .clickable(
+                                            interactionSource = nextClassicInteraction,
+                                            indication = ripple(bounded = false),
+                                            enabled = canSkipNext && !isListenTogetherGuest,
+                                            onClick = playerConnection::seekToNext,
+                                        ),
+                                ) {
+                                    PlayerGlyph(
+                                        slot = PlayerIconSlot.NEXT,
+                                        fallback = R.drawable.fast_forward,
+                                        tint = TextBackgroundColor,
+                                        modifier = Modifier.size(48.dp),
+                                    )
+                                }
                             }
 
 //                            Box(modifier = Modifier.weight(1f)) {
@@ -3211,10 +3401,29 @@ fun BottomSheetPlayer(
             }
         }
 
-        // Compact tab view forces the stacked (mobile-style) branch below even on a
-        // physically-landscape/wide screen — that's the whole point of the setting:
-        // no side-by-side thumbnail, controls centered underneath like on phone.
-        val forceStackedPlayerLayout = LocalTabView.current && compactPlayerInTabView
+        val artworkPlayStateScale = animateFloatAsState(
+            targetValue = if (effectiveIsPlaying) 1f else 0.955f,
+            animationSpec = spring(
+                dampingRatio = Spring.DampingRatioMediumBouncy,
+                stiffness = Spring.StiffnessLow,
+            ),
+            label = "artworkPlayStateScale",
+        )
+        val artworkBreathingScale: State<Float> = if (effectiveIsPlaying && !state.isCollapsed && !showInlineLyrics) {
+            val infiniteTransition = rememberInfiniteTransition(label = "artworkBreathing")
+            infiniteTransition.animateFloat(
+                initialValue = 1.0f,
+                targetValue = 1.012f,
+                animationSpec = infiniteRepeatable(
+                    animation = tween(durationMillis = 4200, easing = FastOutSlowInEasing),
+                    repeatMode = RepeatMode.Reverse,
+                ),
+                label = "artworkBreathingScale",
+            )
+        } else {
+            remember { mutableFloatStateOf(1f) }
+        }
+
         when {
             !forceStackedPlayerLayout && isLandscapeLayout -> {
                 // Calculate vertical padding like OuterTune
@@ -3258,7 +3467,13 @@ fun BottomSheetPlayer(
                             } else {
                                 Thumbnail(
                                     sliderPositionProvider = sliderPositionProvider,
-                                    modifier = Modifier.animateContentSize(),
+                                    modifier = Modifier
+                                        .animateContentSize()
+                                        .graphicsLayer {
+                                            val s = artworkPlayStateScale.value * artworkBreathingScale.value
+                                            scaleX = s
+                                            scaleY = s
+                                        },
                                     isPlayerExpanded = isExpandedProvider,
                                     isLandscape = true,
                                     isListenTogetherGuest = isListenTogetherGuest
@@ -3347,7 +3562,13 @@ fun BottomSheetPlayer(
                             } else {
                                 Thumbnail(
                                     sliderPositionProvider = sliderPositionProvider,
-                                    modifier = Modifier.nestedScroll(state.preUpPostDownNestedScrollConnection),
+                                    modifier = Modifier
+                                        .nestedScroll(state.preUpPostDownNestedScrollConnection)
+                                        .graphicsLayer {
+                                            val s = artworkPlayStateScale.value * artworkBreathingScale.value
+                                            scaleX = s
+                                            scaleY = s
+                                        },
                                     isPlayerExpanded = isExpandedProvider,
                                     isListenTogetherGuest = isListenTogetherGuest
                                 )

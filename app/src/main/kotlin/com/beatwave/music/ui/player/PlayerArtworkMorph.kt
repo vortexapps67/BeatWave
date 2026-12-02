@@ -4,6 +4,7 @@
  */
 package com.beatwave.music.ui.player
 
+import android.os.Build
 import android.util.Log
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
@@ -11,6 +12,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.BlurredEdgeTreatment
+import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.TransformOrigin
@@ -23,7 +26,9 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.foundation.layout.offset
 import androidx.compose.ui.unit.IntOffset
+import kotlin.math.pow
 import kotlin.math.roundToInt
+import kotlin.math.sin
 import coil3.compose.AsyncImage
 import coil3.request.CachePolicy
 import coil3.request.ImageRequest
@@ -236,103 +241,78 @@ fun Modifier.hideWhileArtworkMorphing(progress: () -> Float): Modifier = graphic
 }
 
 /**
- * Renders an intense burning/dissolving wavefront with glowing incandescent embers and drifting sparks.
- */
-/**
- * Holographic glitch and chromatic prism overlay matching convxdemo.mp4:
- * - Upper-left corner chromatic prism flare streak
- * - Dynamic horizontal chromatic glitch scanline bars
- * - Fine digital CRT scanline texture
+ * Soft, organic radial + vertical luminous glow veil that gently blends the outgoing
+ * and incoming artworks together at the midpoint of a track transition.
  */
 @Composable
-fun HolographicGlitchOverlay(
+fun LuminousMeltOverlay(
     progress: Float,
     modifier: Modifier = Modifier
 ) {
     if (progress <= 0.005f || progress >= 0.995f) return
 
-    val density = LocalDensity.current
     Canvas(modifier = modifier.fillMaxSize()) {
         val w = size.width
         val h = size.height
-        val peak = kotlin.math.sin(progress * Math.PI.toFloat())
+        val peak = sin(progress * Math.PI.toFloat()).coerceIn(0f, 1f)
 
-        if (peak <= 0.04f) return@Canvas
+        if (peak <= 0.02f) return@Canvas
 
-        // 1. Top-left angled rainbow chromatic prism light flare (matching convxdemo.mp4)
-        val flareAlpha = (peak * 0.55f).coerceIn(0f, 1f)
-        val flareBrush = Brush.linearGradient(
+        // Soft organic radial bloom centered near the artwork heart, breathing with sin(p * PI)
+        val radialBrush = Brush.radialGradient(
             colors = listOf(
-                Color(0x0000E5FF),
-                Color(0xFF00E5FF).copy(alpha = flareAlpha * 0.85f),
-                Color(0xFFFF007F).copy(alpha = flareAlpha * 0.75f),
-                Color(0xFFFFEA00).copy(alpha = flareAlpha * 0.60f),
-                Color(0x00FFEA00)
+                Color.White.copy(alpha = 0.22f * peak),
+                Color.White.copy(alpha = 0.09f * peak),
+                Color.Transparent
             ),
-            start = Offset(0f, 0f),
-            end = Offset(w * 0.55f, h * 0.55f)
+            center = Offset(w * 0.5f, h * 0.48f),
+            radius = maxOf(w, h) * 0.78f
         )
         drawRect(
-            brush = flareBrush,
+            brush = radialBrush,
             size = GeometrySize(w, h),
             blendMode = BlendMode.Screen
         )
 
-        // 2. Horizontal chromatic glitch scanline displacement bars across artwork
-        val sliceCount = 16
-        for (i in 0 until sliceCount) {
-            val sliceY = (i.toFloat() / sliceCount) * h
-            val sliceH = (h / sliceCount) * 0.90f
-            val wave = kotlin.math.sin((i * 1.6) + (progress * 24.0)).toFloat()
-            val sliceShift = wave * with(density) { 14.dp.toPx() } * peak
-
-            if (kotlin.math.abs(wave) > 0.25f) {
-                // Cyan channel edge
-                drawRect(
-                    color = Color(0xFF00E5FF).copy(alpha = 0.28f * peak),
-                    topLeft = Offset(sliceShift, sliceY),
-                    size = GeometrySize(w, sliceH),
-                    blendMode = BlendMode.Screen
-                )
-                // Magenta channel edge
-                drawRect(
-                    color = Color(0xFFFF007F).copy(alpha = 0.28f * peak),
-                    topLeft = Offset(-sliceShift * 0.90f, sliceY),
-                    size = GeometrySize(w, sliceH),
-                    blendMode = BlendMode.Screen
-                )
-            }
-        }
-
-        // 3. Fine holographic horizontal scanlines
-        val scanlineStep = with(density) { 4.dp.toPx() }
-        var y = 0f
-        while (y < h) {
-            drawLine(
-                color = Color.Black.copy(alpha = 0.08f * peak),
-                start = Offset(0f, y),
-                end = Offset(w, y),
-                strokeWidth = with(density) { 1.dp.toPx() },
-                blendMode = BlendMode.Darken
-            )
-            y += scanlineStep
-        }
+        // Gentle vertical luminous veil to dissolve hard edges between covers
+        val verticalBrush = Brush.verticalGradient(
+            colors = listOf(
+                Color.Transparent,
+                Color.White.copy(alpha = 0.14f * peak),
+                Color.Transparent
+            ),
+            startY = 0f,
+            endY = h
+        )
+        drawRect(
+            brush = verticalBrush,
+            size = GeometrySize(w, h),
+            blendMode = BlendMode.Screen
+        )
     }
 }
 
 /** Legacy aliases for backwards compatibility */
 @Composable
+fun HolographicGlitchOverlay(progress: Float, modifier: Modifier = Modifier) =
+    LuminousMeltOverlay(progress = progress, modifier = modifier)
+
+@Composable
 fun ParticleMorphOverlay(progress: Float, modifier: Modifier = Modifier) =
-    HolographicGlitchOverlay(progress = progress, modifier = modifier)
+    LuminousMeltOverlay(progress = progress, modifier = modifier)
 
 @Composable
 fun MorphingBurnOverlay(progress: Float, modifier: Modifier = Modifier) =
-    HolographicGlitchOverlay(progress = progress, modifier = modifier)
+    LuminousMeltOverlay(progress = progress, modifier = modifier)
+
+private fun smoothstep(edge0: Float, edge1: Float, x: Float): Float {
+    val t = ((x - edge0) / (edge1 - edge0)).coerceIn(0f, 1f)
+    return t * t * (3f - 2f * t)
+}
 
 /**
- * Renders album cover art that morphs and cross-fades smoothly into the next song's
- * cover art during track changes (both auto-crossfade and manual skip/seek), matching
- * convxdemo.mp4 with holographic double-exposure morph and chromatic aberration.
+ * Renders album cover art that seamlessly melts and cross-fades into the next song's
+ * cover art during track changes (both auto-crossfade and manual skip/seek).
  */
 @Composable
 fun MorphingCoverArt(
@@ -367,13 +347,13 @@ fun MorphingCoverArt(
                 val effectiveDuration = if (isCrossfading) {
                     crossfadeDurationMs.toInt().coerceIn(1200, 6000)
                 } else {
-                    1050
+                    animationDurationMillis.coerceIn(900, 3000)
                 }
                 progress.animateTo(
                     targetValue = 1f,
                     animationSpec = tween(
                         durationMillis = effectiveDuration,
-                        easing = CubicBezierEasing(0.22f, 1.0f, 0.36f, 1.0f)
+                        easing = CubicBezierEasing(0.37f, 0.0f, 0.22f, 1.0f)
                     )
                 )
                 outgoingUrl = null
@@ -383,77 +363,33 @@ fun MorphingCoverArt(
         }
     }
 
-    val p = progress.value
-    val peakIntensity = kotlin.math.sin(p * Math.PI.toFloat())
+    val p = progress.value.coerceIn(0f, 1f)
+    val isTransitioning = outgoingUrl != null && p < 1f
 
     Box(
         modifier = modifier.fillMaxSize(),
         contentAlignment = Alignment.Center
     ) {
-        // LAYER 1 (BASE): Incoming artwork layer — expands & ascends into focus!
+        // LAYER 1 (BASE): Incoming artwork layer — crystallizes into focus smoothly
         val curUrl = currentUrl
         if (!curUrl.isNullOrBlank()) {
             var activeCurUrl by remember(curUrl) { mutableStateOf<String?>(curUrl) }
-            val inAlpha = if (outgoingUrl != null && !crossfadeBurnMorph) p.coerceIn(0f, 1f) else 1f
-            val inTranslateY = if (outgoingUrl != null && crossfadeBurnMorph) with(LocalDensity.current) { (18.dp * (1f - p)).toPx() } else 0f
-            val inScale = if (outgoingUrl != null && crossfadeBurnMorph) (0.94f + (0.06f * p)) else 1f
-
-            // Chromatic aberration morph effect during track transition (matching convxdemo.mp4)
-            val isMorphing = outgoingUrl != null && crossfadeBurnMorph && p in 0.02f..0.98f
-            val morphPeak = if (isMorphing) peakIntensity else 0f
-            val chromaticOffsetPx = morphPeak * with(LocalDensity.current) { 10.dp.toPx() }
-
-            if (morphPeak > 0.05f) {
-                // Cyan channel shift (left)
-                AsyncImage(
-                    model = ImageRequest.Builder(context)
-                        .data(activeCurUrl)
-                        .size(CoilSize.ORIGINAL)
-                        .crossfade(false)
-                        .memoryCachePolicy(CachePolicy.ENABLED)
-                        .diskCachePolicy(CachePolicy.ENABLED)
-                        .networkCachePolicy(CachePolicy.ENABLED)
-                        .build(),
-                    contentDescription = null,
-                    contentScale = contentScale,
-                    colorFilter = ColorFilter.tint(Color(0xFF00E5FF).copy(alpha = 0.45f * morphPeak), BlendMode.Screen),
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .graphicsLayer {
-                            alpha = (inAlpha * 0.85f).coerceIn(0f, 1f)
-                            translationX = -chromaticOffsetPx * 0.85f
-                            translationY = inTranslateY
-                            scaleX = inScale
-                            scaleY = inScale
-                        }
-                )
-
-                // Magenta/Red channel shift (right)
-                AsyncImage(
-                    model = ImageRequest.Builder(context)
-                        .data(activeCurUrl)
-                        .size(CoilSize.ORIGINAL)
-                        .crossfade(false)
-                        .memoryCachePolicy(CachePolicy.ENABLED)
-                        .diskCachePolicy(CachePolicy.ENABLED)
-                        .networkCachePolicy(CachePolicy.ENABLED)
-                        .build(),
-                    contentDescription = null,
-                    contentScale = contentScale,
-                    colorFilter = ColorFilter.tint(Color(0xFFFF007F).copy(alpha = 0.45f * morphPeak), BlendMode.Screen),
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .graphicsLayer {
-                            alpha = (inAlpha * 0.85f).coerceIn(0f, 1f)
-                            translationX = chromaticOffsetPx * 0.85f
-                            translationY = inTranslateY
-                            scaleX = inScale
-                            scaleY = inScale
-                        }
-                )
+            val inAlpha = when {
+                !isTransitioning -> 1f
+                crossfadeBurnMorph -> smoothstep(0f, 0.85f, p)
+                else -> p
+            }
+            val inScale = if (isTransitioning && crossfadeBurnMorph) {
+                0.95f + 0.05f * p
+            } else {
+                1f
+            }
+            val inBlurDp = if (isTransitioning && crossfadeBurnMorph && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                ((1f - p) * 14f).dp
+            } else {
+                0.dp
             }
 
-            // Primary incoming artwork image
             AsyncImage(
                 model = ImageRequest.Builder(context)
                     .data(activeCurUrl)
@@ -470,9 +406,15 @@ fun MorphingCoverArt(
                 contentScale = contentScale,
                 modifier = Modifier
                     .fillMaxSize()
+                    .then(
+                        if (inBlurDp > 0.dp) {
+                            Modifier.blur(radius = inBlurDp, edgeTreatment = BlurredEdgeTreatment.Rectangle)
+                        } else {
+                            Modifier
+                        }
+                    )
                     .graphicsLayer {
                         alpha = inAlpha
-                        translationY = inTranslateY
                         scaleX = inScale
                         scaleY = inScale
                     }
@@ -493,69 +435,22 @@ fun MorphingCoverArt(
             }
         }
 
-        // LAYER 2 (TOP): Outgoing artwork layer — morphs with full chromatic aberration & holographic double-exposure!
+        // LAYER 2 (TOP): Outgoing artwork layer — gently expands, blurs, and dissolves outward
         val outUrl = outgoingUrl
         if (!outUrl.isNullOrBlank() && p < 1f) {
             var activeOutUrl by remember(outUrl) { mutableStateOf<String?>(outUrl) }
-            val outAlpha = (1f - p).coerceIn(0f, 1f)
-            val outScale = if (crossfadeBurnMorph) 1f + (0.04f * p) else 1f
-            val outTranslateY = if (crossfadeBurnMorph) with(LocalDensity.current) { (-14.dp * p).toPx() } else 0f
-
-            val isMorphing = crossfadeBurnMorph && p in 0.02f..0.98f
-            val morphPeak = if (isMorphing) peakIntensity else 0f
-            val chromaticOffsetPx = morphPeak * with(LocalDensity.current) { 10.dp.toPx() }
-
-            if (morphPeak > 0.05f) {
-                // Outgoing Cyan channel shift (left)
-                AsyncImage(
-                    model = ImageRequest.Builder(context)
-                        .data(activeOutUrl)
-                        .size(CoilSize.ORIGINAL)
-                        .crossfade(false)
-                        .memoryCachePolicy(CachePolicy.ENABLED)
-                        .diskCachePolicy(CachePolicy.ENABLED)
-                        .networkCachePolicy(CachePolicy.ENABLED)
-                        .build(),
-                    contentDescription = null,
-                    contentScale = contentScale,
-                    colorFilter = ColorFilter.tint(Color(0xFF00E5FF).copy(alpha = 0.45f * morphPeak), BlendMode.Screen),
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .graphicsLayer {
-                            alpha = (outAlpha * 0.85f).coerceIn(0f, 1f)
-                            translationX = -chromaticOffsetPx
-                            translationY = outTranslateY
-                            scaleX = outScale
-                            scaleY = outScale
-                        }
-                )
-
-                // Outgoing Magenta channel shift (right)
-                AsyncImage(
-                    model = ImageRequest.Builder(context)
-                        .data(activeOutUrl)
-                        .size(CoilSize.ORIGINAL)
-                        .crossfade(false)
-                        .memoryCachePolicy(CachePolicy.ENABLED)
-                        .diskCachePolicy(CachePolicy.ENABLED)
-                        .networkCachePolicy(CachePolicy.ENABLED)
-                        .build(),
-                    contentDescription = null,
-                    contentScale = contentScale,
-                    colorFilter = ColorFilter.tint(Color(0xFFFF007F).copy(alpha = 0.45f * morphPeak), BlendMode.Screen),
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .graphicsLayer {
-                            alpha = (outAlpha * 0.85f).coerceIn(0f, 1f)
-                            translationX = chromaticOffsetPx
-                            translationY = outTranslateY
-                            scaleX = outScale
-                            scaleY = outScale
-                        }
-                )
+            val outAlpha = if (crossfadeBurnMorph) {
+                (1f - p).coerceIn(0f, 1f).pow(1.3f)
+            } else {
+                (1f - p).coerceIn(0f, 1f)
+            }
+            val outScale = if (crossfadeBurnMorph) 1f + 0.05f * p else 1f
+            val outBlurDp = if (crossfadeBurnMorph && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                (p * 18f).dp
+            } else {
+                0.dp
             }
 
-            // Primary outgoing artwork image
             AsyncImage(
                 model = ImageRequest.Builder(context)
                     .data(activeOutUrl)
@@ -570,18 +465,24 @@ fun MorphingCoverArt(
                 contentScale = contentScale,
                 modifier = Modifier
                     .fillMaxSize()
+                    .then(
+                        if (outBlurDp > 0.dp) {
+                            Modifier.blur(radius = outBlurDp, edgeTreatment = BlurredEdgeTreatment.Rectangle)
+                        } else {
+                            Modifier
+                        }
+                    )
                     .graphicsLayer {
                         alpha = outAlpha
-                        translationY = outTranslateY
                         scaleX = outScale
                         scaleY = outScale
                     }
             )
         }
 
-        // LAYER 3 (OVERLAY): Holographic glitch scanlines and prism flare matching convxdemo.mp4
-        if (crossfadeBurnMorph && outgoingUrl != null && p in 0.005f..0.995f) {
-            HolographicGlitchOverlay(
+        // LAYER 3 (OVERLAY): Soft radial/vertical luminous melt veil
+        if (crossfadeBurnMorph && isTransitioning && p in 0.005f..0.995f) {
+            LuminousMeltOverlay(
                 progress = p,
                 modifier = Modifier.fillMaxSize()
             )

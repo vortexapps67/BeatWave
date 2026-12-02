@@ -23,13 +23,21 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameMillis
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
@@ -39,10 +47,12 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.beatwave.music.LocalPlayerConnection
 import com.beatwave.music.constants.AppleMusicLyricsBlurKey
 import com.beatwave.music.lyrics.LyricsEntry
 import com.beatwave.music.ui.screens.settings.LyricsPosition
 import com.beatwave.music.utils.rememberPreference
+import kotlinx.coroutines.isActive as coroutineIsActive
 import kotlin.math.abs
 
 /**
@@ -71,6 +81,7 @@ fun FisheyeLyricsLine(
     entry: LyricsEntry,
     nextEntryTime: Long?,
     effectivePlaybackPosition: Long,
+    lyricsOffset: Long = 0L,
     isSynced: Boolean,
     isActive: Boolean,
     distanceFromCurrent: Int,
@@ -166,7 +177,42 @@ fun FisheyeLyricsLine(
         label = "fisheyeBlur"
     )
 
-    // ─── Timing data ────────────────────────────────────────────────────────
+    // ─── Timing data & 60fps position interpolation ─────────────────────────
+    val playerConnection = LocalPlayerConnection.current
+    var smoothPosition by remember { mutableLongStateOf(effectivePlaybackPosition) }
+
+    LaunchedEffect(isActive, lyricsOffset, playerConnection) {
+        if (isActive && playerConnection != null) {
+            // Track the last reported player position and use system clock elapsed
+            // time to interpolate between ExoPlayer position updates (~200ms apart)
+            // for true 60/120fps word-level pill fluidity.
+            var lastPlayerPos = playerConnection.player.currentPosition
+            var lastUpdateTime = System.currentTimeMillis()
+
+            while (coroutineIsActive) {
+                withFrameMillis {
+                    val now = System.currentTimeMillis()
+                    val playerPos = playerConnection.player.currentPosition
+                    val currentlyPlaying = playerConnection.player.isPlaying
+
+                    if (playerPos != lastPlayerPos) {
+                        lastPlayerPos = playerPos
+                        lastUpdateTime = now
+                    }
+
+                    val elapsed = now - lastUpdateTime
+                    smoothPosition = lastPlayerPos + lyricsOffset + (if (currentlyPlaying) elapsed else 0L)
+                }
+            }
+        }
+    }
+
+    LaunchedEffect(effectivePlaybackPosition, isActive) {
+        if (!isActive || playerConnection == null) {
+            smoothPosition = effectivePlaybackPosition
+        }
+    }
+
     val duration = remember(entry.time, nextEntryTime) {
         if (nextEntryTime != null) nextEntryTime - entry.time else 4000L
     }
@@ -288,23 +334,19 @@ fun FisheyeLyricsLine(
             )
         ) {
             wordData.forEachIndexed { _, (wordText, startRelative, endRelative) ->
-                val lineRelTime = (effectivePlaybackPosition - entry.time).coerceAtLeast(0L)
+                val lineRelTime = (smoothPosition - entry.time).coerceAtLeast(0L)
 
-                // Word state: 0 = upcoming, 0→1 = currently singing, 1 = sung
-                val progress by animateFloatAsState(
-                    targetValue = when {
-                        !isSynced || !isActive -> if (isPastLine && isSynced) 1f else 0f
-                        lineRelTime >= endRelative -> 1f
-                        lineRelTime < startRelative -> 0f
-                        else -> ((lineRelTime - startRelative).toFloat() / (endRelative - startRelative).coerceAtLeast(1L)).coerceIn(0f, 1f)
-                    },
-                    animationSpec = tween(durationMillis = 120, easing = LinearEasing),
-                    label = "wordProg"
-                )
+                // Word state: 0 = upcoming, 0→1 = currently singing, 1 = sung (60fps real-time)
+                val progress = when {
+                    !isSynced || !isActive -> if (isPastLine && isSynced) 1f else 0f
+                    lineRelTime >= endRelative -> 1f
+                    lineRelTime < startRelative -> 0f
+                    else -> ((lineRelTime - startRelative).toFloat() / (endRelative - startRelative).coerceAtLeast(1L)).coerceIn(0f, 1f)
+                }
 
                 val isSung = progress >= 0.95f
-                val isSinging = progress in 0.05f..0.94f
-                val isUpcoming = progress < 0.05f
+                val isSinging = progress >= 0.02f && progress < 0.95f
+                val isUpcoming = progress < 0.02f
 
                 // ── Pill background alpha ──
                 val pillBgAlpha by animateFloatAsState(
@@ -318,19 +360,26 @@ fun FisheyeLyricsLine(
                         isPastLine && isSynced -> 0.22f
                         else -> 0f
                     },
-                    animationSpec = tween(durationMillis = 180),
+                    animationSpec = tween(durationMillis = 160),
                     label = "pillBg"
+                )
+
+                // ── Soft luminous glow alpha for the active capsule pill ──
+                val glowAlpha by animateFloatAsState(
+                    targetValue = if (isSynced && isActive && isSinging) 1f else 0f,
+                    animationSpec = tween(durationMillis = 180),
+                    label = "pillGlow"
                 )
 
                 // ── Text color ──
                 val wordTextColor = when {
                     !isSynced -> Color.White
                     isActive && isSinging -> {
-                        // Lerp from upcoming → active pill text
+                        // Lerp from upcoming → active pill text (#111111)
                         androidx.compose.ui.graphics.lerp(
                             start = upcomingText,
                             stop = activePillText,
-                            fraction = progress.coerceIn(0f, 1f)
+                            fraction = (progress * 3f).coerceIn(0f, 1f)
                         )
                     }
                     isActive && isSung -> sungPillText
@@ -339,16 +388,16 @@ fun FisheyeLyricsLine(
                     else -> upcomingText
                 }
 
-                // ── Word scale: subtle pop when actively singing ──
+                // ── Word scale: smooth spring pop (1.05f) when actively singing ──
                 val wordScaleTarget = when {
-                    isActive && isSinging -> 1.04f
+                    isActive && isSinging -> 1.05f
                     else -> 1f
                 }
                 val wordScale by animateFloatAsState(
                     targetValue = wordScaleTarget,
                     animationSpec = spring(
                         dampingRatio = Spring.DampingRatioMediumBouncy,
-                        stiffness = Spring.StiffnessMedium
+                        stiffness = Spring.StiffnessMediumLow
                     ),
                     label = "wordScale"
                 )
@@ -368,6 +417,25 @@ fun FisheyeLyricsLine(
                             this.scaleY = wordScale
                             this.transformOrigin = TransformOrigin.Center
                         }
+                        .drawBehind {
+                            if (glowAlpha > 0.01f) {
+                                val radius = size.height / 2f
+                                val spreadOuter = 4.dp.toPx()
+                                val spreadInner = 2.dp.toPx()
+                                drawRoundRect(
+                                    color = Color.White.copy(alpha = 0.14f * glowAlpha),
+                                    topLeft = Offset(-spreadOuter, -spreadOuter),
+                                    size = Size(size.width + spreadOuter * 2f, size.height + spreadOuter * 2f),
+                                    cornerRadius = CornerRadius(radius + spreadOuter, radius + spreadOuter)
+                                )
+                                drawRoundRect(
+                                    color = Color.White.copy(alpha = 0.24f * glowAlpha),
+                                    topLeft = Offset(-spreadInner, -spreadInner),
+                                    size = Size(size.width + spreadInner * 2f, size.height + spreadInner * 2f),
+                                    cornerRadius = CornerRadius(radius + spreadInner, radius + spreadInner)
+                                )
+                            }
+                        }
                         .clip(RoundedCornerShape(50)) // fully rounded capsule
                         .background(pillColor)
                         .padding(
@@ -380,7 +448,7 @@ fun FisheyeLyricsLine(
                         fontSize = baseFontSize,
                         style = TextStyle(
                             color = wordTextColor,
-                            fontWeight = FontWeight.ExtraBold,
+                            fontWeight = if (isActive) FontWeight.Black else FontWeight.ExtraBold,
                             letterSpacing = 0.2.sp,
                             lineHeight = baseLineHeight,
                             textAlign = agentTextAlign
