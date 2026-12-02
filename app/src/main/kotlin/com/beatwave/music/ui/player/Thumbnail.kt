@@ -93,6 +93,7 @@ import com.beatwave.music.LocalListenTogetherManager
 import com.beatwave.music.LocalPlayerConnection
 import com.beatwave.music.R
 import com.beatwave.music.constants.CropAlbumArtKey
+import com.beatwave.music.constants.CrossfadeBurnMorphKey
 import com.beatwave.music.constants.HidePlayerThumbnailKey
 import com.beatwave.music.constants.PlayerBackgroundStyle
 import com.beatwave.music.constants.PlayerBackgroundStyleKey
@@ -311,6 +312,7 @@ fun Thumbnail(
     val swipeThumbnail = swipeThumbnailPref && !isListenTogetherGuest
     val hidePlayerThumbnail by rememberPreference(HidePlayerThumbnailKey, false)
     val cropAlbumArt by rememberPreference(CropAlbumArtKey, false)
+    val crossfadeBurnMorph by rememberPreference(CrossfadeBurnMorphKey, defaultValue = true)
     val playerBackground by rememberEnumPreference(
         key = PlayerBackgroundStyleKey,
         defaultValue = PlayerBackgroundStyle.APPLE_MUSIC
@@ -353,6 +355,11 @@ fun Thumbnail(
     // scroll (also below) for a user swipe — that scroll also flips
     // isScrollInProgress, which is otherwise indistinguishable from a drag.
     var isSyncingPosition by remember { mutableStateOf(false) }
+    var wasUserSwipe by remember { mutableStateOf(false) }
+    var lastMediaId by remember { mutableStateOf<String?>(mediaMetadata?.id) }
+    var lastArtworkUri by remember { mutableStateOf<String?>(mediaMetadata?.thumbnailUrl) }
+    var morphPreviousArtworkUri by remember { mutableStateOf<String?>(null) }
+    var morphEpoch by remember { mutableStateOf(0) }
 
     // Handle swipe to change song. Watch the scroll end (snapshotFlow) instead of
     // keying on the scroll offset, so per-pixel scroll changes don't recompose
@@ -374,21 +381,45 @@ fun Thumbnail(
                 if (!scrolling && !isSyncingPosition && thumbnailLazyGridState.firstVisibleItemScrollOffset == 0) {
                     val index = thumbnailLazyGridState.firstVisibleItemIndex
                     if (index > currentMediaIndex && canSkipNext) {
+                        wasUserSwipe = true
                         playerConnection.player.seekToNext()
                     } else if (index < currentMediaIndex && canSkipPrevious) {
+                        wasUserSwipe = true
                         playerConnection.player.seekToPreviousMediaItem()
                     }
                 }
             }
     }
 
-    // Update position when song changes
+    // Update position when song changes and trigger 4.5s liquid melt on programmatic track changes
     LaunchedEffect(mediaMetadata, canSkipPrevious, canSkipNext) {
+        val newId = mediaMetadata?.id
+        val resolvedCurrentArtwork = mediaMetadata?.thumbnailUrl?.takeIf { it.isNotBlank() }
+            ?: mediaItems.getOrNull(currentMediaIndex)?.mediaMetadata?.artworkUri?.toString()
+
+        if (newId != lastMediaId) {
+            if (lastMediaId != null && newId != null && !wasUserSwipe && crossfadeBurnMorph && !lastArtworkUri.isNullOrBlank()) {
+                morphPreviousArtworkUri = lastArtworkUri?.resize(1200, 1200)
+                morphEpoch++
+            } else {
+                morphPreviousArtworkUri = null
+            }
+            wasUserSwipe = false
+            lastMediaId = newId
+            lastArtworkUri = resolvedCurrentArtwork
+        } else if (!resolvedCurrentArtwork.isNullOrBlank()) {
+            lastArtworkUri = resolvedCurrentArtwork
+        }
+
         val index = maxOf(0, currentMediaIndex)
         if (index >= 0 && index < mediaItems.size) {
             isSyncingPosition = true
             try {
-                thumbnailLazyGridState.animateScrollToItem(index)
+                if (crossfadeBurnMorph && morphPreviousArtworkUri != null) {
+                    thumbnailLazyGridState.scrollToItem(index)
+                } else {
+                    thumbnailLazyGridState.animateScrollToItem(index)
+                }
             } catch (e: Exception) {
                 thumbnailLazyGridState.scrollToItem(index)
             } finally {
@@ -509,6 +540,7 @@ fun Thumbnail(
                                 item.mediaId.ifEmpty { "unknown_${item.hashCode()}" }
                             }
                         ) { item ->
+                            val isActiveItem = item.mediaId == mediaMetadata?.id
                             ThumbnailItem(
                                 item = item,
                                 dimensions = dimensions,
@@ -523,7 +555,9 @@ fun Thumbnail(
                                 isListenTogetherGuest = isListenTogetherGuest,
                                 currentMediaId = mediaMetadata?.id,
                                 currentMediaThumbnail = mediaMetadata?.thumbnailUrl,
-                                playerBackground = playerBackground
+                                playerBackground = playerBackground,
+                                previousArtworkUri = if (isActiveItem) morphPreviousArtworkUri else null,
+                                morphTriggerKey = if (isActiveItem && morphPreviousArtworkUri != null) morphEpoch else null,
                             )
                 }
             }
@@ -639,6 +673,8 @@ private fun ThumbnailItem(
     currentMediaId: String? = null,
     currentMediaThumbnail: String? = null,
     playerBackground: PlayerBackgroundStyle = PlayerBackgroundStyle.DEFAULT,
+    previousArtworkUri: String? = null,
+    morphTriggerKey: Any? = null,
     modifier: Modifier = Modifier,
 ) {
     val (artworkStyle) = rememberEnumPreference(PlayerArtworkStyleKey, defaultValue = PlayerArtworkStyle.CARD)
@@ -767,7 +803,9 @@ private fun ThumbnailItem(
 
                 ThumbnailImage(
                     artworkUri = artworkUriToUse?.resize(1200, 1200),
-                    cropArtwork = cropAlbumArt
+                    cropArtwork = cropAlbumArt,
+                    previousArtworkUri = previousArtworkUri,
+                    morphTriggerKey = morphTriggerKey,
                 )
             }
             
@@ -1030,6 +1068,8 @@ private fun HiddenThumbnailPlaceholder(
 private fun ThumbnailImage(
     artworkUri: String?,
     cropArtwork: Boolean,
+    previousArtworkUri: String? = null,
+    morphTriggerKey: Any? = null,
     modifier: Modifier = Modifier
 ) {
     Box(
@@ -1040,6 +1080,9 @@ private fun ThumbnailImage(
         MorphingCoverArt(
             artworkUri = artworkUri,
             contentScale = if (cropArtwork) ContentScale.Crop else ContentScale.Fit,
+            animationDurationMillis = 4500,
+            previousArtworkUri = previousArtworkUri,
+            morphTriggerKey = morphTriggerKey ?: artworkUri,
             modifier = Modifier.fillMaxSize()
         )
     }

@@ -21,6 +21,7 @@ import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.LinearOutSlowInEasing
@@ -183,6 +184,7 @@ import com.beatwave.music.constants.AudioQualityKey
 import com.beatwave.music.constants.CompactPlayerInTabViewKey
 import com.beatwave.music.constants.CompactPlayerMaxWidth
 import com.beatwave.music.constants.CropAlbumArtKey
+import com.beatwave.music.constants.CrossfadeBurnMorphKey
 import com.beatwave.music.constants.DarkModeKey
 import com.beatwave.music.constants.EnableLyricsThumbnailPlayPauseKey
 import com.beatwave.music.constants.FullscreenLyricsCollapseTopKey
@@ -387,6 +389,7 @@ fun BottomSheetPlayer(
     )
     val (hidePlayerThumbnail, onHidePlayerThumbnailChange) = rememberPreference(HidePlayerThumbnailKey, false)
     val cropAlbumArt by rememberPreference(CropAlbumArtKey, false)
+    val crossfadeBurnMorph by rememberPreference(CrossfadeBurnMorphKey, defaultValue = true)
     val (compactPlayerInTabView) = rememberPreference(CompactPlayerInTabViewKey, false)
     // Mini player is unaffected — only the expanded content gets width-capped, and only
     // when the side rail is actually showing (tab view / wide screen).
@@ -1272,12 +1275,16 @@ fun BottomSheetPlayer(
                 } else {
                     remember { mutableFloatStateOf(1f) }
                 }
+                val backgroundMeltEasing = remember { CubicBezierEasing(0.37f, 0f, 0.22f, 1f) }
                 when (playerBackground) {
                     PlayerBackgroundStyle.BLUR -> {
+                        val fadeMs = if (crossfadeBurnMorph) 4500 else 800
+                        val fadeEasing = if (crossfadeBurnMorph) backgroundMeltEasing else FastOutSlowInEasing
                         AnimatedContent(
                             targetState = mediaMetadata?.thumbnailUrl,
                             transitionSpec = {
-                                fadeIn(tween(800)).togetherWith(fadeOut(tween(800)))
+                                fadeIn(tween(fadeMs, easing = fadeEasing)) togetherWith
+                                    fadeOut(tween(fadeMs, easing = fadeEasing))
                             },
                             label = "blurBackground"
                         ) { thumbnailUrl ->
@@ -1325,10 +1332,13 @@ fun BottomSheetPlayer(
                         }
                     }
                     PlayerBackgroundStyle.GRADIENT -> {
+                        val fadeMs = if (crossfadeBurnMorph) 4500 else 800
+                        val fadeEasing = if (crossfadeBurnMorph) backgroundMeltEasing else FastOutSlowInEasing
                         AnimatedContent(
                             targetState = gradientColors,
                             transitionSpec = {
-                                fadeIn(tween(800)).togetherWith(fadeOut(tween(800)))
+                                fadeIn(tween(fadeMs, easing = fadeEasing)) togetherWith
+                                    fadeOut(tween(fadeMs, easing = fadeEasing))
                             },
                             label = "gradientBackground"
                         ) { colors ->
@@ -1362,10 +1372,13 @@ fun BottomSheetPlayer(
                         }
                     }
                     PlayerBackgroundStyle.GLOW_ANIMATED -> {
+                        val fadeMs = if (crossfadeBurnMorph) 4500 else 1200
+                        val fadeEasing = if (crossfadeBurnMorph) backgroundMeltEasing else FastOutSlowInEasing
                         AnimatedContent(
                             targetState = gradientColors,
                             transitionSpec = {
-                                fadeIn(tween(1200)) togetherWith fadeOut(tween(1200))
+                                fadeIn(tween(fadeMs, easing = fadeEasing)) togetherWith
+                                    fadeOut(tween(fadeMs, easing = fadeEasing))
                             },
                             label = "GlowAnimatedContent"
                         ) { colors ->
@@ -1521,10 +1534,13 @@ fun BottomSheetPlayer(
                         }
                     }
                     PlayerBackgroundStyle.APPLE_MUSIC -> {
+                        val fadeMs = if (crossfadeBurnMorph) 4500 else 1200
+                        val fadeEasing = if (crossfadeBurnMorph) backgroundMeltEasing else FastOutSlowInEasing
                         AnimatedContent(
                             targetState = mediaMetadata?.thumbnailUrl,
                             transitionSpec = {
-                                fadeIn(tween(1200)).togetherWith(fadeOut(tween(1200)))
+                                fadeIn(tween(fadeMs, easing = fadeEasing)) togetherWith
+                                    fadeOut(tween(fadeMs, easing = fadeEasing))
                             },
                             label = "appleMusicBackground"
                         ) { thumbnailUrl ->

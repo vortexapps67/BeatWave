@@ -320,7 +320,9 @@ fun MorphingCoverArt(
     modifier: Modifier = Modifier,
     contentScale: ContentScale = ContentScale.Crop,
     contentDescription: String? = "Cover Art",
-    animationDurationMillis: Int = 1350,
+    animationDurationMillis: Int = 4500,
+    previousArtworkUri: String? = null,
+    morphTriggerKey: Any? = artworkUri,
 ) {
     val context = LocalContext.current
     val playerConnection = LocalPlayerConnection.current
@@ -330,13 +332,23 @@ fun MorphingCoverArt(
 
     var currentUrl by remember { mutableStateOf(artworkUri) }
     var outgoingUrl by remember { mutableStateOf<String?>(null) }
+    var lastMorphKey by remember { mutableStateOf<Any?>(null) }
     val progress = remember { Animatable(1f) }
 
     // Start morphing animation IMMEDIATELY as soon as song starts crossfading or track changes (manual skip or auto)
-    LaunchedEffect(artworkUri) {
+    LaunchedEffect(artworkUri, morphTriggerKey) {
         val targetUri = artworkUri
-        if (targetUri != currentUrl) {
-            val oldUrl = currentUrl
+        val explicitPrevious = previousArtworkUri
+        val isExplicitKeyedMorph =
+            explicitPrevious != null &&
+                targetUri != null &&
+                morphTriggerKey != null &&
+                morphTriggerKey != lastMorphKey &&
+                explicitPrevious != targetUri
+
+        if (isExplicitKeyedMorph || targetUri != currentUrl) {
+            val oldUrl = if (isExplicitKeyedMorph) explicitPrevious else currentUrl
+            lastMorphKey = morphTriggerKey
             if (oldUrl != null && targetUri != null) {
                 // Immediately swap URLs so:
                 // - outgoingUrl holds the OLD song art (Song A)
@@ -345,9 +357,9 @@ fun MorphingCoverArt(
                 currentUrl = targetUri
                 progress.snapTo(0f)
                 val effectiveDuration = if (isCrossfading) {
-                    crossfadeDurationMs.toInt().coerceIn(1200, 6000)
+                    crossfadeDurationMs.toInt().coerceIn(4000, 6000)
                 } else {
-                    animationDurationMillis.coerceIn(900, 3000)
+                    animationDurationMillis.coerceIn(4000, 5000)
                 }
                 progress.animateTo(
                     targetValue = 1f,
@@ -360,6 +372,8 @@ fun MorphingCoverArt(
             } else {
                 currentUrl = targetUri
             }
+        } else if (lastMorphKey == null) {
+            lastMorphKey = morphTriggerKey
         }
     }
 
