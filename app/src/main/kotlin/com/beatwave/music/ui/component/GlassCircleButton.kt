@@ -5,10 +5,14 @@
 
 package com.beatwave.music.ui.component
 
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
 import androidx.compose.material3.LocalContentColor
@@ -16,10 +20,12 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -53,11 +59,25 @@ fun GlassCircleButton(
     // and its effect values rather than only the global one.
     val useGlass = glassConfig.isEnabledFor(GlassComponent.NAV_BAR) && isGlassAllowed()
 
+    val interactionSource = remember { MutableInteractionSource() }
+    val isPressed by interactionSource.collectIsPressedAsState()
+    val pressSpring = remember { spring<Float>(dampingRatio = 0.72f, stiffness = 440f) }
+    val animatedHighlightAlpha by animateFloatAsState(
+        targetValue = if (isPressed) 0.64f else 0.34f,
+        animationSpec = pressSpring,
+        label = "glassButtonHighlight",
+    )
+    val pressGlowAlpha by animateFloatAsState(
+        targetValue = if (isPressed) 0.14f else 0f,
+        animationSpec = pressSpring,
+        label = "glassButtonPressGlow",
+    )
+
     val backgroundModifier = if (useGlass) {
         Modifier.liquidGlass(
             config = glassConfig,
             shape = GlassCircleShape,
-            highlightAlpha = 0.3f,
+            highlightAlpha = animatedHighlightAlpha,
             // backdropScale is left at liquidGlass's default
             // (glassResolutionScale of the blur radius) so these record their
             // backdrop at the same reduced resolution the nav bar uses instead
@@ -67,10 +87,9 @@ fun GlassCircleButton(
         Modifier
             .clip(GlassCircleShape)
             .background(MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.6f))
+            .border(0.6.dp, Color.White.copy(alpha = 0.18f), GlassCircleShape)
     }
     val contentColor = if (useGlass) glassConfig.textColor else MaterialTheme.colorScheme.onSurface
-
-    val interactionSource = remember { MutableInteractionSource() }
 
     Box(
         contentAlignment = Alignment.Center,
@@ -79,6 +98,7 @@ fun GlassCircleButton(
             .size(size)
             .clip(GlassCircleShape)
             .then(backgroundModifier)
+            .background(Color.White.copy(alpha = pressGlowAlpha))
             .combinedClickable(
                 onClick = onClick,
                 onLongClick = onLongClick,

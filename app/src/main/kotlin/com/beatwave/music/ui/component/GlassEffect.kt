@@ -13,10 +13,12 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Stable
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.ui.draw.clip
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.drawscope.DrawScope
@@ -26,6 +28,7 @@ import androidx.compose.ui.graphics.luminance
 import com.beatwave.music.ui.component.backdrop.BackdropEffectScope
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.dp
 import com.beatwave.music.ui.component.backdrop.Backdrop
 import com.beatwave.music.ui.component.backdrop.drawBackdrop
@@ -193,10 +196,10 @@ internal const val PLAYER_BLUR_MULTIPLIER = 4f
  *
  * Keep the ramp in [glassResolutionScale] rather than a flat value.
  */
-internal const val MIN_GLASS_RESOLUTION_SCALE = 0.30f
+internal const val MIN_GLASS_RESOLUTION_SCALE = 0.40f
 
 /** Blur radius (dp) at or above which the minimum resolution scale is safe to use. */
-internal const val FULL_QUALITY_BLUR_DP = 8f
+internal const val FULL_QUALITY_BLUR_DP = 12f
 
 /**
  * Resolution fraction at which a glass surface records and processes its backdrop.
@@ -302,8 +305,15 @@ fun glassContentColorFor(behind: Color, tint: Color, opacity: Float): Color {
  * 0.5 alpha) reads as near-invisible at typical density, but a wide bright rim
  * overshoots in the other direction, so this lands narrower and dimmer than that.
  */
-private val EdgeHighlightWidth = 0.8f.dp
+private val EdgeHighlightWidth = 0.9f.dp
+private val EdgeHighlightBlurRadius = 1.2f.dp
 private const val EdgeHighlightAlpha = 0.55f
+private const val EdgeHighlightFalloff = 1.6f
+private val GlassShadow = Shadow(
+    radius = 20.dp,
+    offset = DpOffset(0.dp, 6.dp),
+    color = Color.Black.copy(alpha = 0.12f),
+)
 
 /**
  * Real Liquid Glass isn't a highlight painted on at a fixed angle: Apple describes
@@ -395,35 +405,61 @@ fun Modifier.liquidGlass(
         Color(0xFF4A4A4E)
     }
 
+    val clampedOpacity = config.surfaceOpacity.coerceIn(0f, 1f)
+    val fallbackBrush = remember(surfaceTintColor, clampedOpacity) {
+        val topSheen = lerp(surfaceTintColor, Color.White, 0.14f)
+            .copy(alpha = (clampedOpacity * 1.08f).coerceAtMost(1f))
+        val baseTint = surfaceTintColor.copy(alpha = clampedOpacity)
+        Brush.verticalGradient(listOf(topSheen, baseTint))
+    }
+
     // Translucent style or unsupported/low-RAM devices short-circuit everything below:
     // no backdrop is sampled and no expensive RenderEffect runs, keeping rendering fast and buttery smooth.
     if (!isGlassAllowed() || shouldUseTranslucentGlassFallback(config.style, isRenderEffectSupported())) {
         return this
             .clip(shape)
-            .background(surfaceTintColor.copy(alpha = config.surfaceOpacity.coerceIn(0f, 1f)))
+            .background(fallbackBrush)
+            .border(0.5.dp, Color.White.copy(alpha = 0.16f), shape)
     }
 
     val backdrop = LocalAppBackdrop.current ?: return this
         .clip(shape)
-        .background(surfaceTintColor.copy(alpha = config.surfaceOpacity.coerceIn(0f, 1f)))
+        .background(fallbackBrush)
+        .border(0.5.dp, Color.White.copy(alpha = 0.16f), shape)
     val density = LocalDensity.current
     val deviceTier = rememberDevicePerformanceTier()
 
-    // Adaptive resolution scaling: Low-end devices process 1/16th to 1/25th of the pixels,
-    // dramatically dropping GPU memory and fill-rate demands while maintaining silky smooth 60-120fps.
+    // Adaptive resolution scaling: keeps small-blur pills crisp and artifact-free while
+    // allowing heavy-blur surfaces (like the full-screen player) to downsample smoothly.
     val resolutionScale = when (deviceTier) {
-        DevicePerformanceTier.LOW -> backdropScale.coerceIn(0.18f, 0.28f)
-        DevicePerformanceTier.MEDIUM -> backdropScale.coerceIn(0.25f, 0.50f)
-        DevicePerformanceTier.HIGH -> backdropScale.coerceIn(0.05f, 1f)
+        DevicePerformanceTier.LOW -> backdropScale.coerceIn(0.28f, 0.48f)
+        DevicePerformanceTier.MEDIUM -> backdropScale.coerceIn(0.36f, 0.78f)
+        DevicePerformanceTier.HIGH -> backdropScale.coerceIn(0.35f, 1f)
     }
+
+    // Gentle minimum optical blur when blur is enabled (> 0dp) so high-contrast
+    // background details melt smoothly instead of showing jagged refraction edges.
+    val effectiveBlurDp = if (blurRadiusDp > 0f) maxOf(blurRadiusDp, 4.5f) else 0f
 
     // Pixel-sized effect parameters operate on the backdrop layer at its recorded
     // resolution, so they are pre-multiplied by the resolution scale to keep the
     // same visual size.
-    val blurPx = with(density) { blurRadiusDp.dp.toPx() } * resolutionScale
+    val blurPx = with(density) { effectiveBlurDp.dp.toPx() } * resolutionScale
     val saturation = glassSaturation(config.vibrancy)
-    val lensHeightPx = with(density) { (config.lensHeight * LENS_MAX_DP).dp.toPx() } * resolutionScale
-    val lensAmountPx = with(density) { (config.lensAmount * LENS_MAX_DP).dp.toPx() } * resolutionScale
+    val rawLensHeightPx = with(density) { (config.lensHeight * LENS_MAX_DP).dp.toPx() } * resolutionScale
+    val rawLensAmountPx = with(density) { (config.lensAmount * LENS_MAX_DP).dp.toPx() } * resolutionScale
+    // Soften lens refraction so the transition from the flat center to the curved rim
+    // is continuous and fluid rather than an abrupt refractive ring.
+    val lensHeightPx = if (rawLensAmountPx > 0f) {
+        maxOf(rawLensHeightPx, with(density) { 12.dp.toPx() } * resolutionScale)
+    } else {
+        rawLensHeightPx
+    }
+    val lensAmountPx = if (lensHeightPx > 0f) {
+        (rawLensAmountPx * 0.82f).coerceAtMost(lensHeightPx * 1.15f)
+    } else {
+        0f
+    }
 
     val animatedHighlightAngle = HighlightAngleFrozen
     val shapeBlock: () -> Shape = remember(shape) { { shape } }
@@ -483,9 +519,11 @@ fun Modifier.liquidGlass(
             {
                 Highlight(
                     width = EdgeHighlightWidth,
+                    blurRadius = EdgeHighlightBlurRadius,
                     style = HighlightStyle.Default(
                         color = rimColor.copy(alpha = rimAlpha),
                         angle = animatedHighlightAngle,
+                        falloff = EdgeHighlightFalloff,
                     ),
                 )
             }
@@ -495,16 +533,16 @@ fun Modifier.liquidGlass(
     }
 
     val shadowBlock: (() -> Shadow?)? = remember(applyEdgeEffects) {
-        if (applyEdgeEffects) ({ Shadow.Default }) else null
+        if (applyEdgeEffects) ({ GlassShadow }) else null
     }
 
     // RenderEffect is guaranteed supported past this point — the unsupported
     // case already returned the translucent-tint fallback above.
-    val surfaceBlock: DrawScope.() -> Unit = remember(surfaceTintColor, config.surfaceOpacity) {
+    val surfaceBlock: DrawScope.() -> Unit = remember(fallbackBrush, clampedOpacity) {
         {
-            if (config.surfaceOpacity > 0f) {
+            if (clampedOpacity > 0f) {
                 drawRect(
-                    color = surfaceTintColor.copy(alpha = config.surfaceOpacity),
+                    brush = fallbackBrush,
                     size = size,
                 )
             }
