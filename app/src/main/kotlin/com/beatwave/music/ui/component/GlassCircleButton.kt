@@ -25,6 +25,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.Dp
@@ -62,22 +63,19 @@ fun GlassCircleButton(
     val interactionSource = remember { MutableInteractionSource() }
     val isPressed by interactionSource.collectIsPressedAsState()
     val pressSpring = remember { spring<Float>(dampingRatio = 0.72f, stiffness = 440f) }
-    val animatedHighlightAlpha by animateFloatAsState(
-        targetValue = if (isPressed) 0.64f else 0.34f,
-        animationSpec = pressSpring,
-        label = "glassButtonHighlight",
-    )
     val pressGlowAlpha by animateFloatAsState(
-        targetValue = if (isPressed) 0.14f else 0f,
+        targetValue = if (isPressed) 0.16f else 0f,
         animationSpec = pressSpring,
         label = "glassButtonPressGlow",
     )
 
+    // Keep highlightAlpha constant so pressing never recomposes liquidGlass or
+    // invalidates drawBackdrop; press feedback is drawn in the draw phase below.
     val backgroundModifier = if (useGlass) {
         Modifier.liquidGlass(
             config = glassConfig,
             shape = GlassCircleShape,
-            highlightAlpha = animatedHighlightAlpha,
+            highlightAlpha = 0.34f,
             // backdropScale is left at liquidGlass's default
             // (glassResolutionScale of the blur radius) so these record their
             // backdrop at the same reduced resolution the nav bar uses instead
@@ -98,7 +96,12 @@ fun GlassCircleButton(
             .size(size)
             .clip(GlassCircleShape)
             .then(backgroundModifier)
-            .background(Color.White.copy(alpha = pressGlowAlpha))
+            .drawWithContent {
+                drawContent()
+                if (pressGlowAlpha > 0f) {
+                    drawRect(Color.White.copy(alpha = pressGlowAlpha))
+                }
+            }
             .combinedClickable(
                 onClick = onClick,
                 onLongClick = onLongClick,

@@ -221,11 +221,12 @@ fun isGlassSupported(sdkInt: Int = Build.VERSION.SDK_INT): Boolean = sdkInt >= B
 
 /**
  * Hardware performance tier for adaptive Liquid Glass rendering.
- * - LOW: < 3.5GB RAM or <= 4 CPU cores (or OS low-RAM flag). Runs single-pass hardware RenderEffect
- *   blur with lightweight resolution scale (0.20f) and bypasses expensive AGSL RuntimeShader lens refraction.
- * - MEDIUM: 3.5GB - 6GB RAM. Runs optimized liquid glass with capped backdrop scale (0.35f) and
- *   skips multi-pass depth/chromatic passes.
- * - HIGH: Full-fidelity liquid glass with full AGSL lens refraction and multi-pass effects.
+ * - LOW: < 4.5GB RAM or <= 4 CPU cores (or OS low-RAM flag). Runs single-pass hardware RenderEffect
+ *   blur with lightweight resolution scale (0.18f..0.30f) and bypasses AGSL lens refraction,
+ *   drop shadows, and highlight blur.
+ * - MEDIUM: 4.5GB - 7.5GB RAM or <= 6 CPU cores. Runs optimized liquid glass with capped backdrop
+ *   scale (0.24f..0.45f), skips lens on heavy-blur surfaces, and skips drop shadows/depth/chromatic passes.
+ * - HIGH: Full-fidelity liquid glass with full AGSL lens refraction, soft rim blur, and shadows.
  */
 enum class DevicePerformanceTier {
     LOW,
@@ -233,22 +234,31 @@ enum class DevicePerformanceTier {
     HIGH
 }
 
+@Volatile
+private var cachedDevicePerformanceTier: DevicePerformanceTier? = null
+
 @Composable
 fun rememberDevicePerformanceTier(): DevicePerformanceTier {
+    cachedDevicePerformanceTier?.let { return it }
     val context = LocalContext.current
     return remember {
-        try {
+        cachedDevicePerformanceTier ?: try {
             val am = context.getSystemService(ActivityManager::class.java)
-            if (am?.isLowRamDevice == true) return@remember DevicePerformanceTier.LOW
-            val memInfo = ActivityManager.MemoryInfo()
-            am?.getMemoryInfo(memInfo)
-            val totalRamGb = memInfo.totalMem / (1024.0 * 1024.0 * 1024.0)
-            val cores = Runtime.getRuntime().availableProcessors()
-            when {
-                totalRamGb < 3.5 || cores <= 4 -> DevicePerformanceTier.LOW
-                totalRamGb < 6.0 || cores <= 6 -> DevicePerformanceTier.MEDIUM
-                else -> DevicePerformanceTier.HIGH
+            val tier = if (am?.isLowRamDevice == true) {
+                DevicePerformanceTier.LOW
+            } else {
+                val memInfo = ActivityManager.MemoryInfo()
+                am?.getMemoryInfo(memInfo)
+                val totalRamGb = memInfo.totalMem / (1024.0 * 1024.0 * 1024.0)
+                val cores = Runtime.getRuntime().availableProcessors()
+                when {
+                    totalRamGb < 4.5 || cores <= 4 -> DevicePerformanceTier.LOW
+                    totalRamGb < 7.5 || cores <= 6 -> DevicePerformanceTier.MEDIUM
+                    else -> DevicePerformanceTier.HIGH
+                }
             }
+            cachedDevicePerformanceTier = tier
+            tier
         } catch (_: Throwable) {
             DevicePerformanceTier.MEDIUM
         }
@@ -429,11 +439,11 @@ fun Modifier.liquidGlass(
     val density = LocalDensity.current
     val deviceTier = rememberDevicePerformanceTier()
 
-    // Adaptive resolution scaling: keeps small-blur pills crisp and artifact-free while
-    // allowing heavy-blur surfaces (like the full-screen player) to downsample smoothly.
+    // Adaptive resolution scaling: aggressively cuts GPU fill-rate on budget 4-6GB devices
+    // while the 4.5dp minimum blur keeps upscaled backdrops smooth and artifact-free.
     val resolutionScale = when (deviceTier) {
-        DevicePerformanceTier.LOW -> backdropScale.coerceIn(0.28f, 0.48f)
-        DevicePerformanceTier.MEDIUM -> backdropScale.coerceIn(0.36f, 0.78f)
+        DevicePerformanceTier.LOW -> backdropScale.coerceIn(0.18f, 0.30f)
+        DevicePerformanceTier.MEDIUM -> backdropScale.coerceIn(0.24f, 0.45f)
         DevicePerformanceTier.HIGH -> backdropScale.coerceIn(0.35f, 1f)
     }
 
@@ -469,15 +479,20 @@ fun Modifier.liquidGlass(
     // expensive link in the effect chain.
     val plainBlur = config.style == GlassStyle.BLUR
 
-    // Low-tier skips expensive AGSL runtime shader lens refraction (saving 80%+ GPU fill-rate)
-    // while keeping hardware-accelerated blur + saturation + specular rim highlight!
+    // Low-tier skips expensive AGSL runtime shader lens refraction completely;
+    // Medium-tier skips it on large/heavy-blur surfaces (e.g. full-screen player).
     val enableLens = deviceTier != DevicePerformanceTier.LOW &&
+        !(deviceTier == DevicePerformanceTier.MEDIUM && blurRadiusDp >= 6f) &&
         !plainBlur &&
         applyEdgeEffects &&
         Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
         (lensHeightPx > 0f || lensAmountPx > 0f)
 
+    val enableColorControls = saturation != 1f &&
+        !(deviceTier == DevicePerformanceTier.LOW && config.vibrancy <= 1.2f)
+
     val effectsBlock: BackdropEffectScope.() -> Unit = remember(
+        enableColorControls,
         saturation,
         blurPx,
         enableLens,
@@ -488,7 +503,7 @@ fun Modifier.liquidGlass(
         config.chromaticAberration,
     ) {
         {
-            if (saturation != 1f) {
+            if (enableColorControls) {
                 colorControls(saturation = saturation)
             }
             if (blurPx > 0f) {
@@ -513,13 +528,23 @@ fun Modifier.liquidGlass(
     // button). Scale the user's setting by it rather than replacing it, so both the
     // per-component tuning and the preference still mean something.
     val rimAlpha = (highlightAlpha * (config.highlightOpacity / EdgeHighlightAlpha)).coerceIn(0f, 1f)
+    // Skip extra GPU blur pass on the specular rim on LOW/MEDIUM tiers; a crisp
+    // 0.9dp hairline costs virtually zero GPU time while keeping the glass edge defined.
+    val highlightBlurRadius = if (deviceTier == DevicePerformanceTier.HIGH) EdgeHighlightBlurRadius else 0.dp
 
-    val highlightBlock: (() -> Highlight?)? = remember(applyEdgeEffects, plainBlur, rimColor, rimAlpha, animatedHighlightAngle) {
+    val highlightBlock: (() -> Highlight?)? = remember(
+        applyEdgeEffects,
+        plainBlur,
+        rimColor,
+        rimAlpha,
+        animatedHighlightAngle,
+        highlightBlurRadius,
+    ) {
         if (applyEdgeEffects && !plainBlur) {
             {
                 Highlight(
                     width = EdgeHighlightWidth,
-                    blurRadius = EdgeHighlightBlurRadius,
+                    blurRadius = highlightBlurRadius,
                     style = HighlightStyle.Default(
                         color = rimColor.copy(alpha = rimAlpha),
                         angle = animatedHighlightAngle,
@@ -532,8 +557,9 @@ fun Modifier.liquidGlass(
         }
     }
 
-    val shadowBlock: (() -> Shadow?)? = remember(applyEdgeEffects) {
-        if (applyEdgeEffects) ({ GlassShadow }) else null
+    val enableShadow = applyEdgeEffects && deviceTier == DevicePerformanceTier.HIGH
+    val shadowBlock: (() -> Shadow?)? = remember(enableShadow) {
+        if (enableShadow) ({ GlassShadow }) else null
     }
 
     // RenderEffect is guaranteed supported past this point — the unsupported
