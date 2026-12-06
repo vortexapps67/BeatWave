@@ -1575,10 +1575,11 @@ fun BottomSheetPlayer(
                                         Box(modifier = Modifier.fillMaxSize().background(Color.Black))
                                     }
 
-                                    // Layer 2: Clear Artwork (Limited to top 60% of screen)
-                                    // Fades out when lyrics are shown to provide a full-screen blur
+                                    // Layer 2: Full-bleed Canvas video (when available) in top 65%.
+                                    // Static clear artwork is hidden so Thumbnail's Cover Art Card
+                                    // floats cleanly over Layer 1's full-screen blurred backdrop.
                                     val clearArtworkAlpha by animateFloatAsState(
-                                        targetValue = if (showInlineLyrics || useAppleMusicPlayer) 0f else 1f,
+                                        targetValue = if (!showInlineLyrics && !useAppleMusicPlayer && enableCanvas && canvasArtwork != null) 1f else 0f,
                                         animationSpec = tween(500),
                                         label = "clearArtworkAlpha"
                                     )
