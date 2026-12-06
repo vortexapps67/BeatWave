@@ -5,6 +5,7 @@
 
 package com.beatwave.music.ui.component
 
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
@@ -17,13 +18,9 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
-import androidx.compose.foundation.layout.IntrinsicSize
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Air
@@ -41,6 +38,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.remember
@@ -54,6 +52,7 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
@@ -72,6 +71,7 @@ import com.beatwave.music.utils.rememberPreference
 import kotlinx.coroutines.isActive as coroutineIsActive
 import kotlin.math.abs
 import kotlin.math.min
+import kotlin.math.sin
 
 private val stickerRules: List<Pair<Regex, ImageVector>> = listOf(
     Regex("\\b(night|nights|moon|moonlight|midnight|dark|darkness|shadow|shadows|dream|dreams|sleep)\\b", RegexOption.IGNORE_CASE) to Icons.Rounded.DarkMode,
@@ -216,21 +216,23 @@ fun FisheyeLyricsLine(
         label = "fisheyeBlur"
     )
 
-    // ─── Timing data & 60fps position interpolation ─────────────────────────
+    // ─── Timing data & 60fps position + wallTime interpolation ──────────────
     val playerConnection = LocalPlayerConnection.current
     var smoothPosition by remember { mutableLongStateOf(effectivePlaybackPosition) }
+    var wallTime by remember { mutableLongStateOf(System.currentTimeMillis()) }
 
     LaunchedEffect(isActive, lyricsOffset, playerConnection) {
         if (isActive && playerConnection != null) {
             // Track the last reported player position and use system clock elapsed
             // time to interpolate between ExoPlayer position updates (~200ms apart)
-            // for true 60/120fps word-level pill fluidity.
+            // for true 60/120fps word-level pill fluidity and MetroLyrics wave motion.
             var lastPlayerPos = playerConnection.player.currentPosition
             var lastUpdateTime = System.currentTimeMillis()
 
             while (coroutineIsActive) {
                 withFrameMillis {
                     val now = System.currentTimeMillis()
+                    wallTime = now
                     val playerPos = playerConnection.player.currentPosition
                     val currentlyPlaying = playerConnection.player.isPlaying
 
@@ -390,6 +392,10 @@ fun FisheyeLyricsLine(
                     .padding(bottom = 4.dp)
                     .size(if (isActive) 20.dp else 16.dp)
                     .graphicsLayer {
+                        val stickerWaveY = if (isActive && wallTime > 0L) {
+                            sin((wallTime * 0.0045f).toDouble()).toFloat() * 1.8f * density
+                        } else 0f
+                        this.translationY = stickerWaveY
                         this.scaleX = stickerScale
                         this.scaleY = stickerScale
                         this.transformOrigin = TransformOrigin.Center
@@ -411,31 +417,34 @@ fun FisheyeLyricsLine(
                 with(LocalDensity.current) { (textSize * 0.22f).sp.toDp() }
             )
         ) {
-            wordData.forEachIndexed { _, (wordText, startRelative, endRelative) ->
-                val lineRelTime = (smoothPosition - entry.time).coerceAtLeast(0L)
-
-                // Word state: 0 = upcoming, 0→1 = currently singing, 1 = sung (60fps real-time)
-                val progress = when {
-                    !isSynced || !isActive -> if (isPastLine && isSynced) 1f else 0f
-                    lineRelTime >= endRelative -> 1f
-                    lineRelTime < startRelative -> 0f
-                    else -> ((lineRelTime - startRelative).toFloat() / (endRelative - startRelative).coerceAtLeast(1L)).coerceIn(0f, 1f)
+            wordData.forEachIndexed { wordIndex, (wordText, startRelative, endRelative) ->
+                // Discrete word state via derivedStateOf so 60fps smoothPosition/wallTime
+                // only drive graphicsLayer & drawBehind (zero per-frame recomposition).
+                val wordState by remember(entry.time, startRelative, endRelative, isActive, isPastLine, isSynced) {
+                    derivedStateOf {
+                        val lineRelTime = (smoothPosition - entry.time).coerceAtLeast(0L)
+                        when {
+                            !isSynced || !isActive -> if (isPastLine && isSynced) 2 else 0
+                            lineRelTime >= endRelative -> 2 // sung
+                            lineRelTime >= startRelative -> 1 // singing
+                            else -> 0 // upcoming
+                        }
+                    }
                 }
 
-                val isSung = progress >= 0.95f
-                val isSinging = progress >= 0.02f && progress < 0.95f
-                val isUpcoming = progress < 0.02f
+                val isUpcoming = wordState == 0
+                val isSinging = wordState == 1
+                val isSung = wordState == 2
+                val hasPill = isSynced && ((isActive && (isSinging || isSung)) || isPastLine)
 
                 // ── Pill background alpha ──
                 val pillBgAlpha by animateFloatAsState(
                     targetValue = when {
                         !isSynced -> 0f
-                        // On the active line
-                        isActive && isSinging -> 1f      // solid white during singing
-                        isActive && isSung -> 0.22f      // frosted after sung
+                        isActive && isSinging -> 1f      // bright white capsule during singing
+                        isActive && isSung -> 0.22f      // frosted glass pill after sung
                         isActive && isUpcoming -> 0f     // no pill before singing
-                        // On past lines (already sung) — keep frosted pills
-                        isPastLine && isSynced -> 0.22f
+                        isPastLine && isSynced -> 0.22f  // frosted glass on past lines
                         else -> 0f
                     },
                     animationSpec = tween(durationMillis = 160),
@@ -450,29 +459,23 @@ fun FisheyeLyricsLine(
                 )
 
                 // ── Text color ──
-                val wordTextColor = when {
+                val targetWordColor = when {
                     !isSynced -> Color.White
-                    isActive && isSinging -> {
-                        // Lerp from upcoming → active pill text (#111111)
-                        androidx.compose.ui.graphics.lerp(
-                            start = upcomingText,
-                            stop = activePillText,
-                            fraction = (progress * 3f).coerceIn(0f, 1f)
-                        )
-                    }
+                    isActive && isSinging -> activePillText
                     isActive && isSung -> sungPillText
                     isActive && isUpcoming -> upcomingText
                     isPastLine && isSynced -> Color.White.copy(alpha = 0.85f)
                     else -> upcomingText
                 }
+                val wordTextColor by animateColorAsState(
+                    targetValue = targetWordColor,
+                    animationSpec = tween(durationMillis = 150),
+                    label = "wordTextColor"
+                )
 
-                // ── Word scale & vertical lift: smooth spring pop (1.06f) & -2.dp lift when actively singing ──
-                val wordScaleTarget = when {
-                    isActive && isSinging -> 1.06f
-                    else -> 1f
-                }
+                // ── Word scale & vertical lift: smooth spring pop (1.05f) & subtle lift ──
                 val wordScale by animateFloatAsState(
-                    targetValue = wordScaleTarget,
+                    targetValue = if (isActive && isSinging) 1.05f else 1f,
                     animationSpec = spring(
                         dampingRatio = Spring.DampingRatioMediumBouncy,
                         stiffness = Spring.StiffnessMediumLow
@@ -480,7 +483,7 @@ fun FisheyeLyricsLine(
                     label = "wordScale"
                 )
                 val wordLiftPx by animateFloatAsState(
-                    targetValue = if (isActive && isSinging) -2f * density else 0f,
+                    targetValue = if (isActive && isSinging) -1.5f * density else 0f,
                     animationSpec = spring(
                         dampingRatio = Spring.DampingRatioMediumBouncy,
                         stiffness = Spring.StiffnessMediumLow
@@ -488,88 +491,105 @@ fun FisheyeLyricsLine(
                     label = "wordLift"
                 )
 
-                // ── Pill background color ──
-                val pillColor = if (pillBgAlpha > 0.01f) {
-                    Color.White.copy(alpha = pillBgAlpha)
-                } else {
-                    Color.Transparent
-                }
-
-                // ── Render word + left-to-right progress bar underline ──
-                Column(
+                // ── Render word with 60fps MetroLyrics wobble/wave & feathered capsule sweep ──
+                Box(
                     modifier = Modifier
-                        .width(IntrinsicSize.Max)
                         .graphicsLayer {
-                            this.translationY = wordLiftPx
-                            this.scaleX = wordScale
-                            this.scaleY = wordScale
+                            val lineRelTime = (smoothPosition - entry.time).coerceAtLeast(0L)
+                            val timeSinceStart = (lineRelTime - startRelative).toFloat()
+                            // Attack-and-decay wobble when word is hit (~120ms rise, ~600ms decay)
+                            val wobble = if (isSynced && isActive && timeSinceStart in 0f..720f) {
+                                if (timeSinceStart < 120f) timeSinceStart / 120f
+                                else (1f - (timeSinceStart - 120f) / 600f).coerceAtLeast(0f)
+                            } else 0f
+
+                            // Sinusoidal floating wave drift modulated by active/singing state
+                            val waveEnvelope = when {
+                                !isSynced || !isActive -> 0f
+                                isSinging -> 1f
+                                isSung -> 0.35f
+                                else -> 0.18f
+                            }
+                            val waveY = if (isActive && wallTime > 0L) {
+                                sin((wallTime * 0.0045f + wordIndex * 0.45f).toDouble()).toFloat() * 2.2f * density * waveEnvelope
+                            } else 0f
+
+                            this.translationY = wordLiftPx + waveY
+                            this.scaleX = wordScale * (1f + wobble * 0.055f)
+                            this.scaleY = wordScale * (1f + wobble * 0.045f)
                             this.transformOrigin = TransformOrigin.Center
-                        },
-                    horizontalAlignment = Alignment.CenterHorizontally
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .drawBehind {
-                                if (glowAlpha > 0.01f) {
-                                    val radius = size.height / 2f
-                                    val spreadOuter = 4.dp.toPx()
-                                    val spreadInner = 2.dp.toPx()
+                        }
+                        .drawBehind {
+                            val radius = size.height / 2f
+                            val corner = CornerRadius(radius, radius)
+
+                            // 1. Soft ambient glow halo around the active capsule pill
+                            if (glowAlpha > 0.01f) {
+                                val spreadOuter = 5.dp.toPx()
+                                val spreadInner = 2.5.dp.toPx()
+                                drawRoundRect(
+                                    color = Color.White.copy(alpha = 0.14f * glowAlpha),
+                                    topLeft = Offset(-spreadOuter, -spreadOuter),
+                                    size = Size(size.width + spreadOuter * 2f, size.height + spreadOuter * 2f),
+                                    cornerRadius = CornerRadius(radius + spreadOuter, radius + spreadOuter)
+                                )
+                                drawRoundRect(
+                                    color = Color.White.copy(alpha = 0.24f * glowAlpha),
+                                    topLeft = Offset(-spreadInner, -spreadInner),
+                                    size = Size(size.width + spreadInner * 2f, size.height + spreadInner * 2f),
+                                    cornerRadius = CornerRadius(radius + spreadInner, radius + spreadInner)
+                                )
+                            }
+
+                            // 2. Silky feathered left-to-right luminous capsule sweep
+                            if (pillBgAlpha > 0.01f) {
+                                val lineRelTime = (smoothPosition - entry.time).coerceAtLeast(0L)
+                                val wordProgress = when {
+                                    !isSynced || !isActive -> if (isPastLine && isSynced) 1f else 0f
+                                    lineRelTime >= endRelative -> 1f
+                                    lineRelTime < startRelative -> 0f
+                                    else -> ((lineRelTime - startRelative).toFloat() / (endRelative - startRelative).coerceAtLeast(1L)).coerceIn(0f, 1f)
+                                }
+
+                                if (isActive && isSinging) {
+                                    val feather = 0.24f
+                                    val sweepEnd = (wordProgress * (1f + feather)).coerceIn(0.01f, 1f + feather)
+                                    val sweepStart = (sweepEnd - feather).coerceIn(0f, 0.99f)
+                                    val sweptColor = Color.White.copy(alpha = pillBgAlpha)
+                                    val unsweptColor = Color.White.copy(alpha = 0.28f * pillBgAlpha)
                                     drawRoundRect(
-                                        color = Color.White.copy(alpha = 0.14f * glowAlpha),
-                                        topLeft = Offset(-spreadOuter, -spreadOuter),
-                                        size = Size(size.width + spreadOuter * 2f, size.height + spreadOuter * 2f),
-                                        cornerRadius = CornerRadius(radius + spreadOuter, radius + spreadOuter)
+                                        brush = Brush.horizontalGradient(
+                                            0.0f to sweptColor,
+                                            sweepStart to sweptColor,
+                                            sweepEnd.coerceAtMost(1f) to unsweptColor,
+                                            1.0f to unsweptColor
+                                        ),
+                                        cornerRadius = corner
                                     )
+                                } else {
                                     drawRoundRect(
-                                        color = Color.White.copy(alpha = 0.24f * glowAlpha),
-                                        topLeft = Offset(-spreadInner, -spreadInner),
-                                        size = Size(size.width + spreadInner * 2f, size.height + spreadInner * 2f),
-                                        cornerRadius = CornerRadius(radius + spreadInner, radius + spreadInner)
+                                        color = Color.White.copy(alpha = pillBgAlpha),
+                                        cornerRadius = corner
                                     )
                                 }
                             }
-                            .clip(RoundedCornerShape(50)) // fully rounded capsule
-                            .background(pillColor)
-                            .padding(
-                                horizontal = if (pillBgAlpha > 0.05f) 10.dp else 3.dp,
-                                vertical = if (pillBgAlpha > 0.05f) 3.dp else 1.dp
-                            )
-                    ) {
-                        Text(
-                            text = wordText,
-                            fontSize = baseFontSize,
-                            style = TextStyle(
-                                color = wordTextColor,
-                                fontWeight = if (isActive) FontWeight.Black else FontWeight.ExtraBold,
-                                letterSpacing = 0.2.sp,
-                                lineHeight = baseLineHeight,
-                                textAlign = agentTextAlign
-                            )
-                        )
-                    }
-
-                    // Crisp left-to-right progress bar underline beneath the active word
-                    Box(
-                        modifier = Modifier
-                            .padding(top = 2.dp, start = 6.dp, end = 6.dp)
-                            .fillMaxWidth()
-                            .height(2.dp)
-                            .clip(RoundedCornerShape(50))
-                            .background(
-                                if (isSynced && isActive && isSinging) Color.White.copy(alpha = 0.25f)
-                                else Color.Transparent
-                            )
-                    ) {
-                        if (isSynced && isActive && isSinging) {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxHeight()
-                                    .fillMaxWidth(progress.coerceIn(0f, 1f))
-                                    .clip(RoundedCornerShape(50))
-                                    .background(Color.White)
-                            )
                         }
-                    }
+                        .padding(
+                            horizontal = if (hasPill) 10.dp else 4.dp,
+                            vertical = if (hasPill) 3.dp else 1.dp
+                        )
+                ) {
+                    Text(
+                        text = wordText,
+                        fontSize = baseFontSize,
+                        style = TextStyle(
+                            color = wordTextColor,
+                            fontWeight = if (isActive) FontWeight.Black else FontWeight.ExtraBold,
+                            letterSpacing = 0.2.sp,
+                            lineHeight = baseLineHeight,
+                            textAlign = agentTextAlign
+                        )
+                    )
                 }
             }
 
@@ -581,9 +601,13 @@ fun FisheyeLyricsLine(
                     tint = Color.White.copy(alpha = if (isActive) 0.92f else 0.45f),
                     modifier = Modifier
                         .align(Alignment.CenterVertically)
-                        .padding(start = 2.dp, bottom = 4.dp)
+                        .padding(start = 2.dp)
                         .size(if (isActive) 20.dp else 16.dp)
                         .graphicsLayer {
+                            val stickerWaveY = if (isActive && wallTime > 0L) {
+                                sin((wallTime * 0.0045f + wordData.size * 0.45f).toDouble()).toFloat() * 2.2f * density
+                            } else 0f
+                            this.translationY = stickerWaveY
                             this.scaleX = stickerScale
                             this.scaleY = stickerScale
                             this.transformOrigin = TransformOrigin.Center

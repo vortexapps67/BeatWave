@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.BlurredEdgeTreatment
@@ -243,18 +244,22 @@ fun Modifier.hideWhileArtworkMorphing(progress: () -> Float): Modifier = graphic
 /**
  * Soft, organic radial + vertical luminous glow veil that gently blends the outgoing
  * and incoming artworks together at the midpoint of a track transition.
+ *
+ * Reads [progressProvider] only inside the draw phase (`Canvas`) to avoid 60/120fps
+ * recomposition during the 4.5s melt.
  */
 @Composable
 fun LuminousMeltOverlay(
-    progress: Float,
+    progressProvider: () -> Float,
     modifier: Modifier = Modifier
 ) {
-    if (progress <= 0.005f || progress >= 0.995f) return
-
     Canvas(modifier = modifier.fillMaxSize()) {
+        val p = progressProvider().coerceIn(0f, 1f)
+        if (p <= 0.005f || p >= 0.995f) return@Canvas
+
         val w = size.width
         val h = size.height
-        val peak = sin(progress * Math.PI.toFloat()).coerceIn(0f, 1f)
+        val peak = sin(p * Math.PI.toFloat()).coerceIn(0f, 1f)
 
         if (peak <= 0.02f) return@Canvas
 
@@ -291,6 +296,12 @@ fun LuminousMeltOverlay(
         )
     }
 }
+
+@Composable
+fun LuminousMeltOverlay(
+    progress: Float,
+    modifier: Modifier = Modifier
+) = LuminousMeltOverlay(progressProvider = { progress }, modifier = modifier)
 
 /** Legacy aliases for backwards compatibility */
 @Composable
@@ -377,8 +388,7 @@ fun MorphingCoverArt(
         }
     }
 
-    val p = progress.value.coerceIn(0f, 1f)
-    val isTransitioning = outgoingUrl != null && p < 1f
+    val isTransitioning by remember { derivedStateOf { outgoingUrl != null } }
 
     Box(
         modifier = modifier.fillMaxSize(),
@@ -388,31 +398,19 @@ fun MorphingCoverArt(
         val curUrl = currentUrl
         if (!curUrl.isNullOrBlank()) {
             var activeCurUrl by remember(curUrl) { mutableStateOf<String?>(curUrl) }
-            val inAlpha = when {
-                !isTransitioning -> 1f
-                crossfadeBurnMorph -> smoothstep(0f, 0.85f, p)
-                else -> p
-            }
-            val inScale = if (isTransitioning && crossfadeBurnMorph) {
-                0.95f + 0.05f * p
-            } else {
-                1f
-            }
-            val inBlurDp = if (isTransitioning && crossfadeBurnMorph && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                ((1f - p) * 14f).dp
-            } else {
-                0.dp
-            }
-
-            AsyncImage(
-                model = ImageRequest.Builder(context)
+            val inRequest = remember(context, activeCurUrl) {
+                ImageRequest.Builder(context)
                     .data(activeCurUrl)
                     .size(CoilSize.ORIGINAL)
                     .crossfade(false)
                     .memoryCachePolicy(CachePolicy.ENABLED)
                     .diskCachePolicy(CachePolicy.ENABLED)
                     .networkCachePolicy(CachePolicy.ENABLED)
-                    .build(),
+                    .build()
+            }
+
+            AsyncImage(
+                model = inRequest,
                 onError = {
                     activeCurUrl = nextThumbnailFallback(activeCurUrl)
                 },
@@ -420,20 +418,41 @@ fun MorphingCoverArt(
                 contentScale = contentScale,
                 modifier = Modifier
                     .fillMaxSize()
-                    .then(
-                        if (inBlurDp > 0.dp) {
-                            Modifier.blur(radius = inBlurDp, edgeTreatment = BlurredEdgeTreatment.Rectangle)
-                        } else {
-                            Modifier
-                        }
-                    )
                     .graphicsLayer {
-                        alpha = inAlpha
-                        scaleX = inScale
-                        scaleY = inScale
+                        if (!isTransitioning) {
+                            alpha = 1f
+                            scaleX = 1f
+                            scaleY = 1f
+                        } else {
+                            val p = progress.value.coerceIn(0f, 1f)
+                            alpha = if (crossfadeBurnMorph) smoothstep(0f, 0.85f, p) else p
+                            val s = if (crossfadeBurnMorph) 0.95f + 0.05f * p else 1f
+                            scaleX = s
+                            scaleY = s
+                        }
                     }
             )
-        } else if (outgoingUrl.isNullOrBlank()) {
+
+            // Static-radius soft-focus bloom layer (Android 12+) — zero RenderEffect rebuilds per frame
+            if (isTransitioning && crossfadeBurnMorph && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                AsyncImage(
+                    model = inRequest,
+                    contentDescription = null,
+                    contentScale = contentScale,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .blur(radius = 16.dp, edgeTreatment = BlurredEdgeTreatment.Rectangle)
+                        .graphicsLayer {
+                            val p = progress.value.coerceIn(0f, 1f)
+                            val peak = sin(p * Math.PI.toFloat()).coerceIn(0f, 1f)
+                            alpha = (peak * (1f - p * 0.35f) * 0.72f).coerceIn(0f, 1f)
+                            val s = 0.95f + 0.05f * p
+                            scaleX = s
+                            scaleY = s
+                        }
+                )
+            }
+        } else if (!isTransitioning) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -449,55 +468,66 @@ fun MorphingCoverArt(
             }
         }
 
-        // LAYER 2 (TOP): Outgoing artwork layer — gently expands, blurs, and dissolves outward
+        // LAYER 2 (TOP): Outgoing artwork layer — gently expands, blooms, and dissolves outward
         val outUrl = outgoingUrl
-        if (!outUrl.isNullOrBlank() && p < 1f) {
+        if (!outUrl.isNullOrBlank()) {
             var activeOutUrl by remember(outUrl) { mutableStateOf<String?>(outUrl) }
-            val outAlpha = if (crossfadeBurnMorph) {
-                (1f - p).coerceIn(0f, 1f).pow(1.3f)
-            } else {
-                (1f - p).coerceIn(0f, 1f)
-            }
-            val outScale = if (crossfadeBurnMorph) 1f + 0.05f * p else 1f
-            val outBlurDp = if (crossfadeBurnMorph && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                (p * 18f).dp
-            } else {
-                0.dp
-            }
-
-            AsyncImage(
-                model = ImageRequest.Builder(context)
+            val outRequest = remember(context, activeOutUrl) {
+                ImageRequest.Builder(context)
                     .data(activeOutUrl)
                     .size(CoilSize.ORIGINAL)
                     .crossfade(false)
                     .memoryCachePolicy(CachePolicy.ENABLED)
                     .diskCachePolicy(CachePolicy.ENABLED)
                     .networkCachePolicy(CachePolicy.ENABLED)
-                    .build(),
+                    .build()
+            }
+
+            AsyncImage(
+                model = outRequest,
                 onError = { activeOutUrl = nextThumbnailFallback(activeOutUrl) },
                 contentDescription = null,
                 contentScale = contentScale,
                 modifier = Modifier
                     .fillMaxSize()
-                    .then(
-                        if (outBlurDp > 0.dp) {
-                            Modifier.blur(radius = outBlurDp, edgeTreatment = BlurredEdgeTreatment.Rectangle)
-                        } else {
-                            Modifier
-                        }
-                    )
                     .graphicsLayer {
-                        alpha = outAlpha
-                        scaleX = outScale
-                        scaleY = outScale
+                        val p = progress.value.coerceIn(0f, 1f)
+                        alpha = if (crossfadeBurnMorph) {
+                            (1f - p).coerceIn(0f, 1f).pow(1.3f)
+                        } else {
+                            (1f - p).coerceIn(0f, 1f)
+                        }
+                        val s = if (crossfadeBurnMorph) 1f + 0.06f * p else 1f
+                        scaleX = s
+                        scaleY = s
                     }
             )
+
+            // Static-radius soft-focus dissolve layer (Android 12+) — zero RenderEffect rebuilds per frame
+            if (crossfadeBurnMorph && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                AsyncImage(
+                    model = outRequest,
+                    contentDescription = null,
+                    contentScale = contentScale,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .blur(radius = 16.dp, edgeTreatment = BlurredEdgeTreatment.Rectangle)
+                        .graphicsLayer {
+                            val p = progress.value.coerceIn(0f, 1f)
+                            val peak = sin(p * Math.PI.toFloat()).coerceIn(0f, 1f)
+                            alpha = (peak * (1f - p * 0.25f) * 0.85f).coerceIn(0f, 1f)
+                            val s = 1f + 0.06f * p
+                            scaleX = s
+                            scaleY = s
+                        }
+                )
+            }
         }
 
-        // LAYER 3 (OVERLAY): Soft radial/vertical luminous melt veil
-        if (crossfadeBurnMorph && isTransitioning && p in 0.005f..0.995f) {
+        // LAYER 3 (OVERLAY): Soft radial/vertical luminous melt veil (draw-phase only)
+        if (crossfadeBurnMorph && isTransitioning) {
             LuminousMeltOverlay(
-                progress = p,
+                progressProvider = { progress.value },
                 modifier = Modifier.fillMaxSize()
             )
         }
