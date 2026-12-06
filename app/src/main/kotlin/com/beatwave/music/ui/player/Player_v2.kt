@@ -16,6 +16,7 @@ import android.os.Looper
 import androidx.compose.animation.*
 import androidx.compose.animation.core.*
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.*
@@ -89,6 +90,7 @@ import com.beatwave.music.extensions.SwipeGesture
 import com.beatwave.music.vivimusic.AudioDeviceBottomSheet
 import com.beatwave.music.vivimusic.getConnectedBluetoothDeviceName
 import com.beatwave.music.ui.component.CastButton
+import com.beatwave.music.ui.component.shapes.ContinuousRoundedRectangle
 import com.beatwave.music.BuildConfig
 import com.beatwave.music.R
 import com.beatwave.music.utils.rememberPreference
@@ -638,7 +640,7 @@ fun PlayerV2(
                                         // on this player -- the classic player registers
                                         // its own artwork the same way.
                                         .registerFullArtworkRect(
-                                            with(androidx.compose.ui.platform.LocalDensity.current) { 16.dp.toPx() }
+                                            with(androidx.compose.ui.platform.LocalDensity.current) { 20.dp.toPx() }
                                         )
                                         // The overlay owns the cover for the whole
                                         // flight; without this both are on screen from
@@ -646,11 +648,16 @@ fun PlayerV2(
                                         .hideWhileMorphing()
                                         .customSoftShadow(
                                             elevation = playerThumbnailShadowElevation.dp, 
-                                            cornerRadius = 16.dp, 
+                                            cornerRadius = 20.dp, 
                                             enabled = showPlayerThumbnailShadow
                                         )
-                                        .background(adaptiveSurface, RoundedCornerShape(16.dp))
-                                        .clip(RoundedCornerShape(16.dp))
+                                        .background(Color(0xFF141416), ContinuousRoundedRectangle(20.dp))
+                                        .clip(ContinuousRoundedRectangle(20.dp))
+                                        .border(
+                                            width = 0.75.dp,
+                                            color = Color.White.copy(alpha = 0.09f),
+                                            shape = ContinuousRoundedRectangle(20.dp)
+                                        )
                                         .SwipeGesture(
                                             enabled = (playerState == PlayerInternalState.COVER && !isListenTogetherGuest),
                                             onSwipeLeft = { if (canSkipNext) playerConnection.player.seekToNext() },

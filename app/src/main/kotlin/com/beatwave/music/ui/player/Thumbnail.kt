@@ -17,6 +17,7 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.basicMarquee
+import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.snapping.rememberSnapFlingBehavior
 import com.beatwave.music.ui.utils.rememberEdgeAwareFlingBehavior
@@ -63,6 +64,7 @@ import kotlinx.coroutines.flow.drop
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.graphicsLayer
@@ -317,7 +319,7 @@ fun Thumbnail(
         key = PlayerBackgroundStyleKey,
         defaultValue = PlayerBackgroundStyle.APPLE_MUSIC
     )
-    val thumbnailCornerRadius by rememberPreference(ThumbnailCornerRadiusKey, defaultValue = 3f)
+    val thumbnailCornerRadius by rememberPreference(ThumbnailCornerRadiusKey, defaultValue = 20f)
     
     // Pre-calculate text color based on background style
     val textBackgroundColor = getTextColor(playerBackground)
@@ -759,6 +761,13 @@ private fun ThumbnailItem(
         contentAlignment = Alignment.Center
     ) {
         val artworkDensity = androidx.compose.ui.platform.LocalDensity.current
+        val cardShape = ContinuousRoundedRectangle(dimensions.cornerRadius)
+        val artworkShape = when (artworkStyle) {
+            PlayerArtworkStyle.VINYL -> CircleShape
+            PlayerArtworkStyle.CLOVER -> MaterialShapes.Clover8Leaf.toShape()
+            // Continuous (squircle) corners, matching the rest of the chrome.
+            PlayerArtworkStyle.CARD -> cardShape
+        }
         Box(
             modifier = Modifier
                 .size(dimensions.thumbnailSize)
@@ -776,15 +785,34 @@ private fun ThumbnailItem(
                     }
                 )
                 .hideWhileMorphing()
+                .then(
+                    if (artworkStyle == PlayerArtworkStyle.CARD) {
+                        Modifier.shadow(
+                            elevation = 18.dp,
+                            shape = cardShape,
+                            clip = false,
+                            ambientColor = Color.Black.copy(alpha = 0.48f),
+                            spotColor = Color.Black.copy(alpha = 0.62f),
+                        )
+                    } else {
+                        Modifier
+                    }
+                )
                 .graphicsLayer {
                     rotationZ = rotation.value
                 }
-                .clip(
-                    when (artworkStyle) {
-                        PlayerArtworkStyle.VINYL -> CircleShape
-                        PlayerArtworkStyle.CLOVER -> MaterialShapes.Clover8Leaf.toShape()
-                        // Continuous (squircle) corners, matching the rest of the chrome.
-                        PlayerArtworkStyle.CARD -> ContinuousRoundedRectangle(dimensions.cornerRadius)
+                .clip(artworkShape)
+                .then(
+                    if (artworkStyle == PlayerArtworkStyle.CARD) {
+                        Modifier
+                            .background(Color(0xFF141416), cardShape)
+                            .border(
+                                width = 0.75.dp,
+                                color = Color.White.copy(alpha = 0.10f),
+                                shape = cardShape,
+                            )
+                    } else {
+                        Modifier
                     }
                 )
                 // A vinyl spins with its label, so only the clover shape counter-rotates.
@@ -1075,7 +1103,7 @@ private fun ThumbnailImage(
     Box(
         modifier = modifier
             .fillMaxSize()
-            .background(MaterialTheme.colorScheme.surfaceVariant)
+            .background(Color(0xFF141416))
     ) {
         MorphingCoverArt(
             artworkUri = artworkUri,
