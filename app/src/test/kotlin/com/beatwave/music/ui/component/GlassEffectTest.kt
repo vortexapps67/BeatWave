@@ -177,8 +177,12 @@ class GlassEffectConfigTest {
     @Test
     fun `blur floor never reduces the configured blur`() {
         DevicePerformanceTier.entries.forEach { tier ->
-            assertEquals(6f, effectiveGlassBlurDp(6f, tier), 0.001f)
+            val floor = glassMinimumBlurDp(tier)
+            // Comfortably above every tier's floor: these must come through untouched.
+            assertEquals(12f, effectiveGlassBlurDp(12f, tier), 0.001f)
             assertEquals(24f, effectiveGlassBlurDp(24f, tier), 0.001f)
+            // Below every floor: raised to exactly the floor, never lowered.
+            assertEquals(maxOf(floor, 2f), effectiveGlassBlurDp(2f, tier), 0.001f)
         }
     }
 
