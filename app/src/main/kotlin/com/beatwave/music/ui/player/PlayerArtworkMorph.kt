@@ -259,38 +259,66 @@ fun LuminousMeltOverlay(
 
         val w = size.width
         val h = size.height
-        val peak = sin(p * Math.PI.toFloat()).coerceIn(0f, 1f)
-
+        // Raised to 1.4: the veil is a hint of light passing through the material, not a
+        // flash. Its old sine envelope held near-full strength across the middle two
+        // seconds of a 4.5s melt, which is what read as a white wash over the cover.
+        val peak = sin(p * Math.PI.toFloat()).coerceIn(0f, 1f).pow(1.4f)
         if (peak <= 0.02f) return@Canvas
 
-        // Soft organic radial bloom centered near the artwork heart, breathing with sin(p * PI)
-        val radialBrush = Brush.radialGradient(
-            colors = listOf(
-                Color.White.copy(alpha = 0.22f * peak),
-                Color.White.copy(alpha = 0.09f * peak),
-                Color.Transparent
+        // 1. Halo hugging the artwork's edges rather than a bloom over its centre. The
+        //    centre of a cover is the last thing that should lighten during a crossfade;
+        //    a bright rim reads as the old image's light spilling off its edge as it
+        //    dissolves, and leaves the subject untouched.
+        val haloBrush = Brush.radialGradient(
+            colorStops = arrayOf(
+                0f to Color.Transparent,
+                0.58f to Color.Transparent,
+                0.82f to Color.White.copy(alpha = 0.10f * peak),
+                1f to Color.Transparent
             ),
-            center = Offset(w * 0.5f, h * 0.48f),
-            radius = maxOf(w, h) * 0.78f
+            center = Offset(w * 0.5f, h * 0.5f),
+            radius = maxOf(w, h) * 0.72f
         )
         drawRect(
-            brush = radialBrush,
+            brush = haloBrush,
             size = GeometrySize(w, h),
             blendMode = BlendMode.Screen
         )
 
-        // Gentle vertical luminous veil to dissolve hard edges between covers
-        val verticalBrush = Brush.verticalGradient(
-            colors = listOf(
-                Color.Transparent,
-                Color.White.copy(alpha = 0.14f * peak),
-                Color.Transparent
+        // 2. Light entering from above: a narrow band across the top third, falling off
+        //    to nothing by the middle. Gives the dissolve a direction instead of a
+        //    symmetrical glow.
+        val topLightBrush = Brush.verticalGradient(
+            colorStops = arrayOf(
+                0f to Color.White.copy(alpha = 0.09f * peak),
+                0.34f to Color.Transparent,
+                1f to Color.Transparent
             ),
             startY = 0f,
             endY = h
         )
         drawRect(
-            brush = verticalBrush,
+            brush = topLightBrush,
+            size = GeometrySize(w, h),
+            blendMode = BlendMode.Screen
+        )
+
+        // 3. A soft diagonal sheen drifting across the frame, so the melt has a moving
+        //    highlight rather than a static one. Very low alpha; it is felt, not seen.
+        val sheenCenter = 0.25f + 0.5f * p
+        val sheenBrush = Brush.horizontalGradient(
+            colorStops = arrayOf(
+                0f to Color.Transparent,
+                (sheenCenter - 0.18f).coerceIn(0f, 1f) to Color.Transparent,
+                sheenCenter.coerceIn(0f, 1f) to Color.White.copy(alpha = 0.055f * peak),
+                (sheenCenter + 0.18f).coerceIn(0f, 1f) to Color.Transparent,
+                1f to Color.Transparent
+            ),
+            startX = 0f,
+            endX = w
+        )
+        drawRect(
+            brush = sheenBrush,
             size = GeometrySize(w, h),
             blendMode = BlendMode.Screen
         )
@@ -319,6 +347,58 @@ fun MorphingBurnOverlay(progress: Float, modifier: Modifier = Modifier) =
 private fun smoothstep(edge0: Float, edge1: Float, x: Float): Float {
     val t = ((x - edge0) / (edge1 - edge0)).coerceIn(0f, 1f)
     return t * t * (3f - 2f * t)
+}
+
+/*
+ * The crossfade curves, kept as plain functions for the same reason the sheet's geometry
+ * is: motion this fiddly gets verified by checking the numbers, not by watching it.
+ *
+ * The key property, and the reason these are shaped the way they are, is that the
+ * incoming cover is ALWAYS a fully opaque base and only the outgoing one fades on top.
+ * Fading both ends toward each other — the obvious reading of "crossfade" — makes the
+ * two layers sum to well under one at the midpoint, so the black box behind them shows
+ * through both and the artwork visibly dips in brightness halfway through every track
+ * change. Over-compositing cannot dip: whatever the old cover's alpha is, the new cover
+ * fills the frame underneath it.
+ */
+
+/**
+ * How much of the outgoing cover is still visible. Holds for a beat so the incoming art
+ * registers before the old one begins to leave, then dissolves.
+ */
+internal fun crossfadeOutgoingAlpha(progress: Float): Float {
+    val p = progress.coerceIn(0f, 1f)
+    return 1f - smoothstep(0.08f, 0.97f, p)
+}
+
+/** The old cover drifts a hair outward as it dissolves, so it recedes rather than fades. */
+internal fun crossfadeOutgoingScale(progress: Float): Float {
+    val p = progress.coerceIn(0f, 1f)
+    return 1f + 0.03f * p
+}
+
+/**
+ * The new cover settles inward from 1.2% over its final size. Starting above 1 (never
+ * below) keeps its edges cropped the whole way, so no gap can open around it, while the
+ * tiny inward settle reads as the image coming into focus instead of being pasted on.
+ */
+internal fun crossfadeIncomingScale(progress: Float): Float {
+    val p = progress.coerceIn(0f, 1f)
+    return 1f + 0.012f * (1f - smoothstep(0.1f, 0.9f, p))
+}
+
+/**
+ * Opacity of the soft-focus bloom that rides over the outgoing cover.
+ *
+ * Peaks early — the old art blooms as it starts to leave — and reaches zero before the
+ * transition ends, so the bloom never sits over the incoming cover. That was the other
+ * half of the washed-out look: a 16dp blurred copy of the new art was held at up to 72%
+ * over the artwork for the entire second half of the melt.
+ */
+internal fun crossfadeBloomAlpha(progress: Float): Float {
+    val p = progress.coerceIn(0f, 1f)
+    val peak = sin(p * Math.PI.toFloat())
+    return (peak * (1f - p) * 0.55f).coerceIn(0f, 1f)
 }
 
 /**
@@ -376,7 +456,11 @@ fun MorphingCoverArt(
                     targetValue = 1f,
                     animationSpec = tween(
                         durationMillis = effectiveDuration,
-                        easing = CubicBezierEasing(0.37f, 0.0f, 0.22f, 1.0f)
+                        // Symmetric ease-in-out, not a hard ease-out: at four-plus
+                        // seconds a strong out-curve front-loads almost all of the
+                        // visible change into the first second, which makes the rest of
+                        // the melt feel stalled.
+                        easing = CubicBezierEasing(0.45f, 0.0f, 0.55f, 1.0f)
                     )
                 )
                 outgoingUrl = null
@@ -419,39 +503,19 @@ fun MorphingCoverArt(
                 modifier = Modifier
                     .fillMaxSize()
                     .graphicsLayer {
-                        if (!isTransitioning) {
-                            alpha = 1f
-                            scaleX = 1f
-                            scaleY = 1f
+                        // Always opaque, transition or not: this is the base of the
+                        // composite, so the outgoing cover above it can dissolve without
+                        // ever exposing the background through both layers.
+                        alpha = 1f
+                        val s = if (isTransitioning && crossfadeBurnMorph) {
+                            crossfadeIncomingScale(progress.value)
                         } else {
-                            val p = progress.value.coerceIn(0f, 1f)
-                            alpha = if (crossfadeBurnMorph) smoothstep(0f, 0.85f, p) else p
-                            val s = if (crossfadeBurnMorph) 0.95f + 0.05f * p else 1f
-                            scaleX = s
-                            scaleY = s
+                            1f
                         }
+                        scaleX = s
+                        scaleY = s
                     }
             )
-
-            // Static-radius soft-focus bloom layer (Android 12+) — zero RenderEffect rebuilds per frame
-            if (isTransitioning && crossfadeBurnMorph && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                AsyncImage(
-                    model = inRequest,
-                    contentDescription = null,
-                    contentScale = contentScale,
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .blur(radius = 16.dp, edgeTreatment = BlurredEdgeTreatment.Rectangle)
-                        .graphicsLayer {
-                            val p = progress.value.coerceIn(0f, 1f)
-                            val peak = sin(p * Math.PI.toFloat()).coerceIn(0f, 1f)
-                            alpha = (peak * (1f - p * 0.35f) * 0.72f).coerceIn(0f, 1f)
-                            val s = 0.95f + 0.05f * p
-                            scaleX = s
-                            scaleY = s
-                        }
-                )
-            }
         } else if (!isTransitioning) {
             Box(
                 modifier = Modifier
@@ -492,14 +556,16 @@ fun MorphingCoverArt(
                     .fillMaxSize()
                     .graphicsLayer {
                         val p = progress.value.coerceIn(0f, 1f)
-                        alpha = if (crossfadeBurnMorph) {
-                            (1f - p).coerceIn(0f, 1f).pow(1.3f)
+                        if (crossfadeBurnMorph) {
+                            alpha = crossfadeOutgoingAlpha(p)
+                            val s = crossfadeOutgoingScale(p)
+                            scaleX = s
+                            scaleY = s
                         } else {
-                            (1f - p).coerceIn(0f, 1f)
+                            alpha = (1f - p).coerceIn(0f, 1f)
+                            scaleX = 1f
+                            scaleY = 1f
                         }
-                        val s = if (crossfadeBurnMorph) 1f + 0.06f * p else 1f
-                        scaleX = s
-                        scaleY = s
                     }
             )
 
@@ -511,12 +577,13 @@ fun MorphingCoverArt(
                     contentScale = contentScale,
                     modifier = Modifier
                         .fillMaxSize()
-                        .blur(radius = 16.dp, edgeTreatment = BlurredEdgeTreatment.Rectangle)
+                        .blur(radius = 14.dp, edgeTreatment = BlurredEdgeTreatment.Rectangle)
                         .graphicsLayer {
                             val p = progress.value.coerceIn(0f, 1f)
-                            val peak = sin(p * Math.PI.toFloat()).coerceIn(0f, 1f)
-                            alpha = (peak * (1f - p * 0.25f) * 0.85f).coerceIn(0f, 1f)
-                            val s = 1f + 0.06f * p
+                            // Dies with the outgoing cover instead of hanging around
+                            // over the incoming one; see crossfadeBloomAlpha.
+                            alpha = crossfadeBloomAlpha(p)
+                            val s = crossfadeOutgoingScale(p) * 1.02f
                             scaleX = s
                             scaleY = s
                         }

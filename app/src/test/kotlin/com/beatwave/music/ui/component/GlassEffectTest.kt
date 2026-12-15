@@ -173,4 +173,29 @@ class GlassEffectConfigTest {
         assertFalse(shouldUseTranslucentGlassFallback(GlassStyle.LIQUID, renderEffectSupported = true))
         assertFalse(shouldUseTranslucentGlassFallback(GlassStyle.BLUR, renderEffectSupported = true))
     }
+
+    @Test
+    fun `blur floor never reduces the configured blur`() {
+        DevicePerformanceTier.entries.forEach { tier ->
+            assertEquals(6f, effectiveGlassBlurDp(6f, tier), 0.001f)
+            assertEquals(24f, effectiveGlassBlurDp(24f, tier), 0.001f)
+        }
+    }
+
+    @Test
+    fun `blur floors get gentler as the device tier rises`() {
+        // LOW records the backdrop at a fraction of its resolution, so it needs more blur
+        // to hide its own upscale than HIGH does.
+        assertTrue(glassMinimumBlurDp(DevicePerformanceTier.LOW) > glassMinimumBlurDp(DevicePerformanceTier.MEDIUM))
+        assertTrue(glassMinimumBlurDp(DevicePerformanceTier.MEDIUM) > glassMinimumBlurDp(DevicePerformanceTier.HIGH))
+    }
+
+    @Test
+    fun `a blur of zero stays zero on every tier`() {
+        // Zero is a deliberate "clear glass" setting, not a value to be floored.
+        DevicePerformanceTier.entries.forEach { tier ->
+            assertEquals(0f, effectiveGlassBlurDp(0f, tier), 0.001f)
+            assertEquals(0f, effectiveGlassBlurDp(-4f, tier), 0.001f)
+        }
+    }
 }

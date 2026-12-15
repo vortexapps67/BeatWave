@@ -234,6 +234,25 @@ enum class DevicePerformanceTier {
     HIGH
 }
 
+/**
+ * Smallest optical blur each performance tier will render, whatever the preference says.
+ *
+ * The floor differs per tier because it does a different job on each one. On HIGH the
+ * backdrop is recorded at close to full resolution, so 4.5dp is purely cosmetic: it
+ * dissolves the seam where the lens refraction meets the flat face. LOW records at
+ * 0.18–0.30x and stretches the result back up, so the same 4.5dp leaves visible pixel
+ * steps inside the frost; it needs enough blur to hide its own upscale.
+ */
+internal fun glassMinimumBlurDp(tier: DevicePerformanceTier): Float = when (tier) {
+    DevicePerformanceTier.LOW -> 7f
+    DevicePerformanceTier.MEDIUM -> 5.5f
+    DevicePerformanceTier.HIGH -> 4.5f
+}
+
+/** The blur actually fed to the effect chain: the configured value, raised to the floor. */
+internal fun effectiveGlassBlurDp(blurRadiusDp: Float, tier: DevicePerformanceTier): Float =
+    if (blurRadiusDp <= 0f) 0f else maxOf(blurRadiusDp, glassMinimumBlurDp(tier))
+
 @Volatile
 private var cachedDevicePerformanceTier: DevicePerformanceTier? = null
 
@@ -310,35 +329,95 @@ fun glassContentColorFor(behind: Color, tint: Color, opacity: Float): Color {
 }
 
 /**
- * Apple's floating pills have a thin, subtle specular line along the top edge — a
- * hint of light, not a bold ring. The library's [Highlight.Default] (0.5dp, white @
- * 0.5 alpha) reads as near-invisible at typical density, but a wide bright rim
- * overshoots in the other direction, so this lands narrower and dimmer than that.
+ * The tint painted over the processed backdrop — and the whole surface when there is no
+ * backdrop to process.
+ *
+ * A single flat fill is what makes translucent chrome read as a coloured pane of
+ * plastic. Three stops give it a body: a slightly lifted top edge (where the rim catches
+ * light), the configured tint through the middle, and a marginally darkened bottom edge
+ * (the glass's own thickness). The differences are only a few percent — visible on a
+ * large pill, not enough to read as a gradient wash.
  */
-private val EdgeHighlightWidth = 0.9f.dp
-private val EdgeHighlightBlurRadius = 1.2f.dp
-private const val EdgeHighlightAlpha = 0.55f
-private const val EdgeHighlightFalloff = 1.6f
+internal fun glassSurfaceBrush(tint: Color, opacity: Float): Brush {
+    val clamped = opacity.coerceIn(0f, 1f)
+    if (clamped <= 0f) {
+        return Brush.verticalGradient(listOf(Color.Transparent, Color.Transparent))
+    }
+    val sheen = lerp(tint, Color.White, 0.16f).copy(alpha = (clamped * 1.06f).coerceAtMost(1f))
+    val base = tint.copy(alpha = clamped)
+    val thickness = lerp(tint, Color.Black, 0.12f).copy(alpha = clamped * 0.97f)
+    return Brush.verticalGradient(
+        colorStops = arrayOf(
+            0f to sheen,
+            0.58f to base,
+            1f to thickness,
+        )
+    )
+}
+
+/**
+ * The cheap glass surface: no capture, no RenderEffect, just tint and rim.
+ *
+ * Used when the user picked [GlassStyle.TRANSPARENT] and on devices without
+ * RenderEffect support, where the full treatment cannot run at all. It used to be a flat
+ * fill plus a constant-alpha hairline, which on a bright wallpaper looked like a grey
+ * sticker; the rim now fades from the top edge down, so it still reads as a lit edge.
+ */
+private fun Modifier.translucentGlassSurface(
+    shape: CornerBasedShape,
+    tint: Color,
+    opacity: Float,
+): Modifier = this
+    .clip(shape)
+    .background(glassSurfaceBrush(tint, opacity))
+    .border(
+        width = 0.75.dp,
+        brush = Brush.verticalGradient(
+            colorStops = arrayOf(
+                0f to Color.White.copy(alpha = 0.30f),
+                0.55f to Color.White.copy(alpha = 0.10f),
+                1f to Color.White.copy(alpha = 0.05f),
+            )
+        ),
+        shape = shape,
+    )
+
+/**
+ * Apple's floating pills have a thin, subtle specular line along the top edge — a hint
+ * of light, not a bold ring. The library's [Highlight.Default] (0.5dp, white @ 0.5 alpha)
+ * reads as near-invisible at typical density, and a wide bright rim overshoots in the
+ * other direction, so this lands just above a hairline: enough width for the blur to give
+ * it a soft falloff rather than a hard painted outline.
+ */
+private val EdgeHighlightWidth = 1.1f.dp
+private val EdgeHighlightBlurRadius = 1.4f.dp
+private const val EdgeHighlightAlpha = 0.52f
+
+/**
+ * Higher than the library default (1) so the light concentrates where it hits and dies
+ * out well before the opposite edge. A rim at constant intensity all the way round is
+ * what makes glass read as a plastic outline; real glass only catches light on one side.
+ */
+private const val EdgeHighlightFalloff = 2.0f
 private val GlassShadow = Shadow(
-    radius = 20.dp,
-    offset = DpOffset(0.dp, 6.dp),
-    color = Color.Black.copy(alpha = 0.12f),
+    radius = 24.dp,
+    offset = DpOffset(0.dp, 8.dp),
+    color = Color.Black.copy(alpha = 0.13f),
 )
 
 /**
- * Real Liquid Glass isn't a highlight painted on at a fixed angle: Apple describes
- * the material as dynamically bending and shaping light "in real time, every single
- * frame," and community shader recreations implement this as one or more soft light
- * sources drifting across the surface over time (e.g. animated via sin/cos of the
- * frame clock). A perfectly static 45° rim reads as flat and synthetic by
- * comparison, so the highlight's light angle slowly drifts instead of sitting still.
+ * Light angle for the specular rim, in degrees.
+ *
+ * Apple describes the material as bending light "in real time, every single frame", and
+ * community shader recreations animate the light source slowly across the surface. That
+ * was measured against this pipeline and left out: the angle is a shader uniform, so
+ * drifting it means re-recording a full-surface highlight layer and re-running its
+ * shader on every frame, for every glass pill on screen, to move a hairline by a few
+ * degrees over seven seconds. The rim is instead pinned slightly above 45° — light
+ * falling from the upper left, which is the direction the rest of the app's shadows and
+ * sheens already imply — so the glass stays consistent with the scene.
  */
-private const val HighlightAngleMin = 25f
-private const val HighlightAngleMax = 65f
-private const val HighlightDriftMillis = 7000
-
-/** Midpoint of the [HighlightAngleMin]..[HighlightAngleMax] sweep — see the use site. */
-private const val HighlightAngleFrozen = (HighlightAngleMin + HighlightAngleMax) / 2f
+private const val HighlightAngle = 38f
 
 val LocalGlassEffectConfig = staticCompositionLocalOf { GlassEffectConfig() }
 
@@ -417,30 +496,22 @@ fun Modifier.liquidGlass(
 
     val clampedOpacity = config.surfaceOpacity.coerceIn(0f, 1f)
     val fallbackBrush = remember(surfaceTintColor, clampedOpacity) {
-        val topSheen = lerp(surfaceTintColor, Color.White, 0.14f)
-            .copy(alpha = (clampedOpacity * 1.08f).coerceAtMost(1f))
-        val baseTint = surfaceTintColor.copy(alpha = clampedOpacity)
-        Brush.verticalGradient(listOf(topSheen, baseTint))
+        glassSurfaceBrush(surfaceTintColor, clampedOpacity)
     }
 
     // Translucent style or unsupported/low-RAM devices short-circuit everything below:
     // no backdrop is sampled and no expensive RenderEffect runs, keeping rendering fast and buttery smooth.
     if (!isGlassAllowed() || shouldUseTranslucentGlassFallback(config.style, isRenderEffectSupported())) {
-        return this
-            .clip(shape)
-            .background(fallbackBrush)
-            .border(0.5.dp, Color.White.copy(alpha = 0.16f), shape)
+        return this.translucentGlassSurface(shape, surfaceTintColor, clampedOpacity)
     }
 
-    val backdrop = LocalAppBackdrop.current ?: return this
-        .clip(shape)
-        .background(fallbackBrush)
-        .border(0.5.dp, Color.White.copy(alpha = 0.16f), shape)
+    val backdrop = LocalAppBackdrop.current
+        ?: return this.translucentGlassSurface(shape, surfaceTintColor, clampedOpacity)
     val density = LocalDensity.current
     val deviceTier = rememberDevicePerformanceTier()
 
     // Adaptive resolution scaling: aggressively cuts GPU fill-rate on budget 4-6GB devices
-    // while the 4.5dp minimum blur keeps upscaled backdrops smooth and artifact-free.
+    // while the tier's minimum blur keeps upscaled backdrops smooth and artifact-free.
     val resolutionScale = when (deviceTier) {
         DevicePerformanceTier.LOW -> backdropScale.coerceIn(0.18f, 0.30f)
         DevicePerformanceTier.MEDIUM -> backdropScale.coerceIn(0.24f, 0.45f)
@@ -449,7 +520,8 @@ fun Modifier.liquidGlass(
 
     // Gentle minimum optical blur when blur is enabled (> 0dp) so high-contrast
     // background details melt smoothly instead of showing jagged refraction edges.
-    val effectiveBlurDp = if (blurRadiusDp > 0f) maxOf(blurRadiusDp, 4.5f) else 0f
+    // Scaled per tier: see glassMinimumBlurDp.
+    val effectiveBlurDp = effectiveGlassBlurDp(blurRadiusDp, deviceTier)
 
     // Pixel-sized effect parameters operate on the backdrop layer at its recorded
     // resolution, so they are pre-multiplied by the resolution scale to keep the
@@ -466,12 +538,11 @@ fun Modifier.liquidGlass(
         rawLensHeightPx
     }
     val lensAmountPx = if (lensHeightPx > 0f) {
-        (rawLensAmountPx * 0.82f).coerceAtMost(lensHeightPx * 1.15f)
+        (rawLensAmountPx * 0.78f).coerceAtMost(lensHeightPx * 1.15f)
     } else {
         0f
     }
 
-    val animatedHighlightAngle = HighlightAngleFrozen
     val shapeBlock: () -> Shape = remember(shape) { { shape } }
 
     // BLUR keeps the frosted capture but drops the refraction and the rim, which
@@ -510,9 +581,14 @@ fun Modifier.liquidGlass(
                 blur(blurPx)
             }
             if (enableLens) {
+                // A 44dp round button would otherwise get the full configured refraction
+                // height across its whole face — a 19dp bend on a 44dp circle reads as a
+                // fisheye bubble, not an edge. Capping against the surface's own size
+                // keeps the bend where it belongs: the lip of the glass.
+                val lensCeiling = size.minDimension * 0.34f
                 lens(
-                    refractionHeight = lensHeightPx,
-                    refractionAmount = lensAmountPx,
+                    refractionHeight = lensHeightPx.coerceAtMost(lensCeiling),
+                    refractionAmount = lensAmountPx.coerceAtMost(lensCeiling * 0.95f),
                     depthEffect = if (deviceTier == DevicePerformanceTier.MEDIUM) false else config.depthEffect,
                     chromaticAberration = if (deviceTier == DevicePerformanceTier.MEDIUM) false else config.chromaticAberration,
                 )
@@ -529,7 +605,7 @@ fun Modifier.liquidGlass(
     // per-component tuning and the preference still mean something.
     val rimAlpha = (highlightAlpha * (config.highlightOpacity / EdgeHighlightAlpha)).coerceIn(0f, 1f)
     // Skip extra GPU blur pass on the specular rim on LOW/MEDIUM tiers; a crisp
-    // 0.9dp hairline costs virtually zero GPU time while keeping the glass edge defined.
+    // 1.1dp hairline costs virtually zero GPU time while keeping the glass edge defined.
     val highlightBlurRadius = if (deviceTier == DevicePerformanceTier.HIGH) EdgeHighlightBlurRadius else 0.dp
 
     val highlightBlock: (() -> Highlight?)? = remember(
@@ -537,7 +613,6 @@ fun Modifier.liquidGlass(
         plainBlur,
         rimColor,
         rimAlpha,
-        animatedHighlightAngle,
         highlightBlurRadius,
     ) {
         if (applyEdgeEffects && !plainBlur) {
@@ -547,7 +622,10 @@ fun Modifier.liquidGlass(
                     blurRadius = highlightBlurRadius,
                     style = HighlightStyle.Default(
                         color = rimColor.copy(alpha = rimAlpha),
-                        angle = animatedHighlightAngle,
+                        // Frozen, deliberately: the angle is a shader uniform, so drifting
+                        // it would re-record this full-surface layer and re-run its shader
+                        // every frame, per glass pill, to move a hairline a few degrees.
+                        angle = HighlightAngle,
                         falloff = EdgeHighlightFalloff,
                     ),
                 )

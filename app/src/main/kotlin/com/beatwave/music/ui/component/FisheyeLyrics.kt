@@ -6,7 +6,7 @@
 package com.beatwave.music.ui.component
 
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
@@ -54,6 +54,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -70,6 +71,7 @@ import com.beatwave.music.ui.screens.settings.LyricsPosition
 import com.beatwave.music.utils.rememberPreference
 import kotlinx.coroutines.isActive as coroutineIsActive
 import kotlin.math.abs
+import kotlin.math.exp
 import kotlin.math.min
 import kotlin.math.sin
 
@@ -93,25 +95,91 @@ fun resolveLyricSticker(text: String): ImageVector? {
     return stickerRules.firstOrNull { (regex, _) -> regex.containsMatchIn(text) }?.second
 }
 
+// ─── Cylinder geometry ──────────────────────────────────────────────────────────
+//
+// The three curves below are the whole optical model, kept as plain functions (rather
+// than inline `when` blocks) so they can be checked without a Composition — this is the
+// fiddliest, most refactor-prone part of the style.
+//
+// All three are asymptotic instead of stepped. The previous versions snapped to a new
+// discrete value per row (tilt -3/-6/-10°, scale 1/0.82/0.70/...), which meant every
+// scroll moved a line by a whole increment at once: the list read as snapping between
+// poses rather than flowing through one continuous surface. An exponential falloff keeps
+// neighbouring rows within a couple of degrees of another, and the animation's 400ms
+// smear absorbs even that.
+
+/** Tilt (degrees) a row approaches as it leaves the active line. */
+internal const val MAX_CYLINDER_TILT = 11.5f
+
+/**
+ * Amount the row's height is foreshortened at full tilt. A flat plane rotated in X keeps
+ * its apparent height; a cylinder's rows do not. This is what turns "each line tilts" into
+ * "the lines are wrapped around something".
+ */
+private const val CYLINDER_FORESHORTEN = 0.10f
+
+/** Camera distance, in density-independent units, for the perspective divide. */
+private const val CYLINDER_CAMERA_DISTANCE = 12f
+
+/**
+ * Tilt for a row [distanceFromCurrent] rows away from the active line. Negative is above
+ * the active line (already sung), positive below.
+ */
+internal fun fisheyeTiltFor(distanceFromCurrent: Int): Float {
+    val magnitude = MAX_CYLINDER_TILT * (1f - exp(-abs(distanceFromCurrent) / 1.7f))
+    return if (distanceFromCurrent < 0) -magnitude else magnitude
+}
+
+/**
+ * Scale for a row [absorbedDistance] rows away from the active one. The floor matters:
+ * a line five rows out still has to be readable as text, not just as a texture.
+ */
+internal fun fisheyeScaleFor(absDistance: Int): Float =
+    0.56f + 0.44f * exp(-absDistance * 0.62f)
+
+/**
+ * Opacity for a row [absDistance] rows away from the active one. Falls faster than scale
+ * so the eye is pulled to the centre without the outer rows disappearing entirely.
+ */
+internal fun fisheyeAlphaFor(absDistance: Int): Float =
+    0.16f + 0.84f * exp(-absDistance * 0.5f)
+
+/**
+ * Frosted capsule opacity for the un-swept part of the word being sung.
+ *
+ * The capsule behind the active word is solid white, and the sweep fills it from the
+ * left. If the un-swept part were left nearly transparent the dark text sitting on it
+ * would fall to ~2:1 contrast for the first half of every word, which is exactly when
+ * the eye is on it; 55% keeps the text legible while still showing what has been sung.
+ */
+private const val UNSWEPT_PILL_ALPHA = 0.55f
+
+/** Soft shadow under every lyric glyph so white text survives a bright cover. */
+private val LyricTextShadow = Shadow(
+    color = Color.Black.copy(alpha = 0.45f),
+    offset = Offset(0f, 1.5f),
+    blurRadius = 8f,
+)
+
 /**
  * Fisheye Lyrics — clean cylindrical perspective with word-level pill highlights.
  *
  * Visual language (matches the reference video exactly):
  * ─────────────────────────────────────────────────────
- * 1. CLEAN CYLINDRICAL CURVATURE  — Gentle rotationX (max ±10°), smooth scale/alpha falloff.
- *    No glitch, no chromatic aberration, no noise.  Pure optical-lens feel.
+ * 1. CLEAN CYLINDRICAL CURVATURE  — Asymptotic rotationX (max ±11.5°), a touch of
+ *    vertical foreshortening, smooth scale/alpha falloff.  Pure optical-lens feel.
  *
  * 2. WORD-LEVEL PILL HIGHLIGHTS   — Each word transitions through three visual states:
  *    • UPCOMING   → plain text, slightly faded, no pill
- *    • ACTIVE     → bright WHITE pill, DARK text inside (#111111), slightly scaled up
- *    • SUNG       → frosted semi-transparent pill (white @ 25%), white text
+ *    • ACTIVE     → bright WHITE pill, DARK text inside (#111111), filled left-to-right
+ *    • SUNG       → frosted semi-transparent pill (white @ 22%), white text
  *
  * 3. LINE PROGRESSION             — The currently-singing line is centered and largest.
  *    Already-sung lines above keep their frosted pills. Future lines below are plain text.
- *    Scale decreases symmetrically as distance from active grows.
+ *    All geometry is continuous, so a scroll never snaps a line between two poses.
  *
- * 4. ROUNDED SOFT FONT            — Bold weight, generous letter spacing, fully-rounded pill
- *    corners (RoundedCornerShape(50%)) for the capsule shape.
+ * 4. ROUNDED SOFT FONT            — Bold weight, generous letter spacing, fully-rounded
+ *    pill corners (RoundedCornerShape(50%)) for the capsule shape.
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -144,40 +212,29 @@ fun FisheyeLyricsLine(
     val isPastLine = distanceFromCurrent < 0 // already-sung line (above active)
 
     // ─── 1. Cylindrical rotationX ───────────────────────────────────────────
-    // Gentle tilt: lines above tilt backward, lines below tilt forward.
+    // Gentle, continuous tilt: lines above tilt backward, lines below tilt forward.
     val targetRotationX = when {
         !isSynced || isSelectionModeActive || isActive -> 0f
-        distanceFromCurrent == -1 -> -3f
-        distanceFromCurrent == -2 -> -6f
-        distanceFromCurrent <= -3 -> -10f
-        distanceFromCurrent == 1 -> 3f
-        distanceFromCurrent == 2 -> 6f
-        distanceFromCurrent >= 3 -> 10f
-        else -> 0f
+        else -> fisheyeTiltFor(distanceFromCurrent)
     }
 
     val animatedRotationX by animateFloatAsState(
         targetValue = targetRotationX,
-        animationSpec = tween(durationMillis = 400, easing = LinearEasing),
+        animationSpec = tween(durationMillis = 420, easing = FastOutSlowInEasing),
         label = "fisheyeRotX"
     )
 
     // ─── 2. Scale progression ───────────────────────────────────────────────
-    // Active line is largest. Scale decreases with distance.
-    val targetScale = when {
-        !isSynced || isSelectionModeActive -> 1f
-        isActive -> 1.0f
-        absDistance == 1 -> 0.82f
-        absDistance == 2 -> 0.70f
-        absDistance == 3 -> 0.60f
-        else -> 0.52f
-    }
+    // Active line is largest. Scale decreases smoothly with distance.
+    val targetScale = if (!isSynced || isSelectionModeActive) 1f else fisheyeScaleFor(absDistance)
 
     val animatedScale by animateFloatAsState(
         targetValue = targetScale,
+        // No bounce on the line itself: a springy line scale makes the whole block of
+        // text wobble on every line change, which fights the word-level pop below.
         animationSpec = spring(
-            dampingRatio = Spring.DampingRatioLowBouncy,
-            stiffness = Spring.StiffnessLow
+            dampingRatio = Spring.DampingRatioNoBouncy,
+            stiffness = 420f
         ),
         label = "fisheyeScale"
     )
@@ -185,16 +242,12 @@ fun FisheyeLyricsLine(
     // ─── 3. Alpha falloff ───────────────────────────────────────────────────
     val targetAlpha = when {
         !isSynced || (isSelectionModeActive && isSelected) -> 1f
-        isActive -> 1f
-        absDistance == 1 -> 0.72f
-        absDistance == 2 -> 0.50f
-        absDistance == 3 -> 0.32f
-        else -> 0.18f
+        else -> fisheyeAlphaFor(absDistance)
     }
 
     val animatedAlpha by animateFloatAsState(
         targetValue = targetAlpha,
-        animationSpec = tween(durationMillis = 300),
+        animationSpec = tween(durationMillis = 320),
         label = "fisheyeAlpha"
     )
 
@@ -295,21 +348,29 @@ fun FisheyeLyricsLine(
     }
 
     // ─── Vertical spacing ───────────────────────────────────────────────────
-    val lineVerticalPadding = when {
-        isActive -> (5f * lineSpacing.coerceAtMost(1.15f)).dp
-        absDistance == 1 -> (3f * lineSpacing.coerceAtMost(1.15f)).dp
-        absDistance == 2 -> (2f * lineSpacing.coerceAtMost(1.15f)).dp
-        else -> (1.5f * lineSpacing.coerceAtMost(1.15f)).dp
-    }
+    // Constant across every line on purpose. The previous version gave the active line
+    // a taller cell (5dp vs 1.5dp), so every line change re-measured the list and the
+    // whole lyric block jumped by a few dp. Emphasis is already carried by scale and
+    // opacity; the cell itself should not move.
+    val lineVerticalPadding = (6f * lineSpacing.coerceIn(0.85f, 1.15f)).dp
+
+    // Unblurred lines skip `blur()` entirely instead of asking for a 0dp RenderEffect:
+    // it is a separate render layer per visible row, and two thirds of the rows are at
+    // 0 blur most of the time.
+    val blurModifier = if (animatedBlur > 0.05f) Modifier.blur(animatedBlur.dp) else Modifier
 
     // ─── Item modifier (cylindrical transform) ──────────────────────────────
     val itemModifier = modifier
         .fillMaxWidth()
         .graphicsLayer {
-            this.cameraDistance = 14f * density
+            this.cameraDistance = CYLINDER_CAMERA_DISTANCE * density
             this.rotationX = animatedRotationX
+            // Foreshorten with the tilt so the rows read as a curved surface rather
+            // than a stack of individually tilted planes.
+            val foreshorten = 1f - CYLINDER_FORESHORTEN *
+                (abs(animatedRotationX) / MAX_CYLINDER_TILT).coerceIn(0f, 1f)
             this.scaleX = animatedScale
-            this.scaleY = animatedScale
+            this.scaleY = animatedScale * foreshorten
             this.alpha = animatedAlpha
             this.transformOrigin = TransformOrigin.Center
         }
@@ -325,7 +386,7 @@ fun FisheyeLyricsLine(
             else Color.Transparent
         )
         .padding(horizontal = 16.dp, vertical = lineVerticalPadding)
-        .blur(animatedBlur.dp)
+        .then(blurModifier)
 
     // ─── Text alignment ─────────────────────────────────────────────────────
     val agentAlignment = when {
@@ -384,13 +445,14 @@ fun FisheyeLyricsLine(
     ) {
         // Short 1-2 word lines: render micro-sticker centered above the line
         if (lineSticker != null && isShortLine) {
-            Icon(
-                imageVector = lineSticker,
-                contentDescription = null,
-                tint = Color.White.copy(alpha = if (isActive) 0.92f else 0.45f),
+            Box(
+                contentAlignment = Alignment.Center,
                 modifier = Modifier
                     .padding(bottom = 4.dp)
-                    .size(if (isActive) 20.dp else 16.dp)
+                    // Fixed box: the sticker's emphasis comes from the animated scale,
+                    // not from swapping dp sizes, which would re-measure the row every
+                    // time the line became active.
+                    .size(24.dp)
                     .graphicsLayer {
                         val stickerWaveY = if (isActive && wallTime > 0L) {
                             sin((wallTime * 0.0045f).toDouble()).toFloat() * 1.8f * density
@@ -400,13 +462,34 @@ fun FisheyeLyricsLine(
                         this.scaleY = stickerScale
                         this.transformOrigin = TransformOrigin.Center
                     }
-            )
+                    .drawBehind {
+                        if (!isActive) return@drawBehind
+                        // A frosted disc so the glyph reads as a laid-on sticker rather
+                        // than an icon lost in the artwork behind it.
+                        drawCircle(
+                            color = Color.White.copy(alpha = 0.10f),
+                            radius = size.minDimension / 2f
+                        )
+                        drawCircle(
+                            color = Color.White.copy(alpha = 0.16f),
+                            radius = size.minDimension / 2f,
+                            style = androidx.compose.ui.graphics.drawscope.Stroke(width = 0.75.dp.toPx())
+                        )
+                    }
+            ) {
+                Icon(
+                    imageVector = lineSticker,
+                    contentDescription = null,
+                    tint = Color.White.copy(alpha = if (isActive) 0.92f else 0.45f),
+                    modifier = Modifier.size(14.dp)
+                )
+            }
         }
 
         FlowRow(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(
-                space = 6.dp,
+                space = 5.dp,
                 alignment = when (agentTextAlign) {
                     TextAlign.Center -> Alignment.CenterHorizontally
                     TextAlign.Right -> Alignment.End
@@ -435,7 +518,6 @@ fun FisheyeLyricsLine(
                 val isUpcoming = wordState == 0
                 val isSinging = wordState == 1
                 val isSung = wordState == 2
-                val hasPill = isSynced && ((isActive && (isSinging || isSung)) || isPastLine)
 
                 // ── Pill background alpha ──
                 val pillBgAlpha by animateFloatAsState(
@@ -444,11 +526,22 @@ fun FisheyeLyricsLine(
                         isActive && isSinging -> 1f      // bright white capsule during singing
                         isActive && isSung -> 0.22f      // frosted glass pill after sung
                         isActive && isUpcoming -> 0f     // no pill before singing
-                        isPastLine && isSynced -> 0.22f  // frosted glass on past lines
+                        isPastLine -> 0.22f              // frosted glass on past lines
                         else -> 0f
                     },
                     animationSpec = tween(durationMillis = 160),
                     label = "pillBg"
+                )
+
+                // ── Capsule reveal: the pill inflates out of the word rather than
+                //    fading in around it. Draw-phase only (see drawBehind below).
+                val pillReveal by animateFloatAsState(
+                    targetValue = if (isSynced && (isSinging || isSung || isPastLine)) 1f else 0f,
+                    animationSpec = spring(
+                        dampingRatio = 0.78f,
+                        stiffness = 760f
+                    ),
+                    label = "pillReveal"
                 )
 
                 // ── Soft luminous glow alpha for the active capsule pill ──
@@ -491,7 +584,7 @@ fun FisheyeLyricsLine(
                     label = "wordLift"
                 )
 
-                // ── Render word with 60fps MetroLyrics wobble/wave & feathered capsule sweep ──
+                // ── Render word with 60fps wobble, capsule reveal and karaoke fill ──
                 Box(
                     modifier = Modifier
                         .graphicsLayer {
@@ -515,69 +608,119 @@ fun FisheyeLyricsLine(
                             } else 0f
 
                             this.translationY = wordLiftPx + waveY
-                            this.scaleX = wordScale * (1f + wobble * 0.055f)
-                            this.scaleY = wordScale * (1f + wobble * 0.045f)
+                            // Uniform scale: the old 1.055/1.045 pair squashed each word
+                            // by a different amount on each axis, which read as a glitch
+                            // rather than a pop.
+                            this.scaleX = wordScale * (1f + wobble * 0.05f)
+                            this.scaleY = wordScale * (1f + wobble * 0.05f)
                             this.transformOrigin = TransformOrigin.Center
                         }
                         .drawBehind {
-                            val radius = size.height / 2f
-                            val corner = CornerRadius(radius, radius)
+                            if (pillBgAlpha <= 0.01f && glowAlpha <= 0.01f) return@drawBehind
 
-                            // 1. Soft ambient glow halo around the active capsule pill
-                            if (glowAlpha > 0.01f) {
-                                val spreadOuter = 5.dp.toPx()
-                                val spreadInner = 2.5.dp.toPx()
+                            val reveal = pillReveal.coerceIn(0f, 1f)
+                            // The capsule grows out of the word's own box instead of
+                            // appearing at full size: 80% → 100% wide, 70% → 100% tall.
+                            val pillWidth = size.width * (0.80f + 0.20f * reveal)
+                            val pillHeight = size.height * (0.70f + 0.30f * reveal)
+                            val pillLeft = (size.width - pillWidth) / 2f
+                            val pillTop = (size.height - pillHeight) / 2f
+                            val pillCorner = CornerRadius(pillHeight / 2f, pillHeight / 2f)
+                            val alpha = pillBgAlpha * reveal
+
+                            // 1. Contact shadow, so the capsule sits on the artwork
+                            //    instead of floating inside it.
+                            if (alpha > 0.02f) {
+                                val drop = 1.5.dp.toPx()
                                 drawRoundRect(
-                                    color = Color.White.copy(alpha = 0.14f * glowAlpha),
-                                    topLeft = Offset(-spreadOuter, -spreadOuter),
-                                    size = Size(size.width + spreadOuter * 2f, size.height + spreadOuter * 2f),
-                                    cornerRadius = CornerRadius(radius + spreadOuter, radius + spreadOuter)
-                                )
-                                drawRoundRect(
-                                    color = Color.White.copy(alpha = 0.24f * glowAlpha),
-                                    topLeft = Offset(-spreadInner, -spreadInner),
-                                    size = Size(size.width + spreadInner * 2f, size.height + spreadInner * 2f),
-                                    cornerRadius = CornerRadius(radius + spreadInner, radius + spreadInner)
+                                    color = Color.Black.copy(alpha = 0.18f * alpha),
+                                    topLeft = Offset(pillLeft, pillTop + drop),
+                                    size = Size(pillWidth, pillHeight),
+                                    cornerRadius = pillCorner
                                 )
                             }
 
-                            // 2. Silky feathered left-to-right luminous capsule sweep
-                            if (pillBgAlpha > 0.01f) {
+                            // 2. Soft ambient glow halo, struck on the word's onset and
+                            //    settling to a steady rim while it is sung.
+                            if (glowAlpha > 0.01f) {
                                 val lineRelTime = (smoothPosition - entry.time).coerceAtLeast(0L)
-                                val wordProgress = when {
-                                    !isSynced || !isActive -> if (isPastLine && isSynced) 1f else 0f
-                                    lineRelTime >= endRelative -> 1f
-                                    lineRelTime < startRelative -> 0f
-                                    else -> ((lineRelTime - startRelative).toFloat() / (endRelative - startRelative).coerceAtLeast(1L)).coerceIn(0f, 1f)
-                                }
+                                val sinceStart = (lineRelTime - startRelative).toFloat()
+                                val strike = if (isSinging) {
+                                    (1f - sinceStart / 420f).coerceIn(0f, 1f)
+                                } else 0f
+                                val bloom = glowAlpha * (0.55f + 0.45f * strike)
+                                val spreadOuter = (3.5f + 2.5f * reveal).dp.toPx()
+                                val spreadInner = (1.8f + 1.7f * reveal).dp.toPx()
 
+                                drawRoundRect(
+                                    color = Color.White.copy(alpha = 0.10f * bloom),
+                                    topLeft = Offset(pillLeft - spreadOuter, pillTop - spreadOuter),
+                                    size = Size(pillWidth + spreadOuter * 2f, pillHeight + spreadOuter * 2f),
+                                    cornerRadius = CornerRadius(
+                                        pillHeight / 2f + spreadOuter,
+                                        pillHeight / 2f + spreadOuter
+                                    )
+                                )
+                                drawRoundRect(
+                                    color = Color.White.copy(alpha = 0.20f * bloom),
+                                    topLeft = Offset(pillLeft - spreadInner, pillTop - spreadInner),
+                                    size = Size(pillWidth + spreadInner * 2f, pillHeight + spreadInner * 2f),
+                                    cornerRadius = CornerRadius(
+                                        pillHeight / 2f + spreadInner,
+                                        pillHeight / 2f + spreadInner
+                                    )
+                                )
+                            }
+
+                            // 3. The capsule itself. While the word is being sung the
+                            //    fill sweeps left-to-right with a soft edge; the
+                            //    un-swept remainder stays at UNSWEPT_PILL_ALPHA so the
+                            //    dark glyphs are readable for the whole word.
+                            if (alpha > 0.01f) {
                                 if (isActive && isSinging) {
-                                    val feather = 0.24f
-                                    val sweepEnd = (wordProgress * (1f + feather)).coerceIn(0.01f, 1f + feather)
-                                    val sweepStart = (sweepEnd - feather).coerceIn(0f, 0.99f)
-                                    val sweptColor = Color.White.copy(alpha = pillBgAlpha)
-                                    val unsweptColor = Color.White.copy(alpha = 0.28f * pillBgAlpha)
+                                    val lineRelTime = (smoothPosition - entry.time).coerceAtLeast(0L)
+                                    val wordProgress = when {
+                                        lineRelTime >= endRelative -> 1f
+                                        lineRelTime <= startRelative -> 0f
+                                        else -> ((lineRelTime - startRelative).toFloat() /
+                                            (endRelative - startRelative).coerceAtLeast(1L)).coerceIn(0f, 1f)
+                                    }
+                                    // A soft edge of roughly one glyph height, expressed
+                                    // as a fraction of the capsule it is crossing.
+                                    val feather = (pillHeight * 0.9f / pillWidth.coerceAtLeast(1f))
+                                        .coerceIn(0.06f, 0.4f)
+                                    val sweepEdge = (wordProgress * (1f + feather)).coerceIn(0f, 1f)
+                                    val sweepStart = (sweepEdge - feather).coerceAtLeast(0f)
+                                    val swept = Color.White.copy(alpha = alpha)
+                                    val unswept = Color.White.copy(alpha = alpha * UNSWEPT_PILL_ALPHA)
+
                                     drawRoundRect(
                                         brush = Brush.horizontalGradient(
-                                            0.0f to sweptColor,
-                                            sweepStart to sweptColor,
-                                            sweepEnd.coerceAtMost(1f) to unsweptColor,
-                                            1.0f to unsweptColor
+                                            0f to swept,
+                                            sweepStart to swept,
+                                            sweepEdge to unswept,
+                                            1f to unswept
                                         ),
-                                        cornerRadius = corner
+                                        topLeft = Offset(pillLeft, pillTop),
+                                        size = Size(pillWidth, pillHeight),
+                                        cornerRadius = pillCorner
                                     )
                                 } else {
                                     drawRoundRect(
-                                        color = Color.White.copy(alpha = pillBgAlpha),
-                                        cornerRadius = corner
+                                        color = Color.White.copy(alpha = alpha),
+                                        topLeft = Offset(pillLeft, pillTop),
+                                        size = Size(pillWidth, pillHeight),
+                                        cornerRadius = pillCorner
                                     )
                                 }
                             }
                         }
-                        .padding(
-                            horizontal = if (hasPill) 10.dp else 4.dp,
-                            vertical = if (hasPill) 3.dp else 1.dp
-                        )
+                        // Constant pill metrics for every word of a synced line. The old
+                        // padding switched from 4dp to 10dp when a word started being
+                        // sung, so the FlowRow re-flowed mid-line and every following
+                        // word jumped sideways — the one really distracting glitch left
+                        // in this style.
+                        .padding(horizontal = 8.dp, vertical = 3.dp)
                 ) {
                     Text(
                         text = wordText,
@@ -587,7 +730,8 @@ fun FisheyeLyricsLine(
                             fontWeight = if (isActive) FontWeight.Black else FontWeight.ExtraBold,
                             letterSpacing = 0.2.sp,
                             lineHeight = baseLineHeight,
-                            textAlign = agentTextAlign
+                            textAlign = agentTextAlign,
+                            shadow = LyricTextShadow
                         )
                     )
                 }
@@ -595,14 +739,14 @@ fun FisheyeLyricsLine(
 
             // Longer lines: render micro-sticker cleanly inline at the end of the line
             if (lineSticker != null && !isShortLine) {
-                Icon(
-                    imageVector = lineSticker,
-                    contentDescription = null,
-                    tint = Color.White.copy(alpha = if (isActive) 0.92f else 0.45f),
+                // Constant size for the same reason as the short-line sticker: a dp
+                // swap on activation re-measures the row mid-scroll.
+                Box(
+                    contentAlignment = Alignment.Center,
                     modifier = Modifier
                         .align(Alignment.CenterVertically)
                         .padding(start = 2.dp)
-                        .size(if (isActive) 20.dp else 16.dp)
+                        .size(18.dp)
                         .graphicsLayer {
                             val stickerWaveY = if (isActive && wallTime > 0L) {
                                 sin((wallTime * 0.0045f + wordData.size * 0.45f).toDouble()).toFloat() * 2.2f * density
@@ -612,7 +756,14 @@ fun FisheyeLyricsLine(
                             this.scaleY = stickerScale
                             this.transformOrigin = TransformOrigin.Center
                         }
-                )
+                ) {
+                    Icon(
+                        imageVector = lineSticker,
+                        contentDescription = null,
+                        tint = Color.White.copy(alpha = if (isActive) 0.92f else 0.45f),
+                        modifier = Modifier.size(14.dp)
+                    )
+                }
             }
         }
 
@@ -628,7 +779,8 @@ fun FisheyeLyricsLine(
                     fontWeight = FontWeight.Medium,
                     letterSpacing = 0.2.sp,
                     modifier = Modifier.padding(top = 3.dp).fillMaxWidth(),
-                    lineHeight = (baseFontSize.value * 0.55f * lineSpacing.coerceAtMost(1.2f)).sp
+                    lineHeight = (baseFontSize.value * 0.55f * lineSpacing.coerceAtMost(1.2f)).sp,
+                    style = TextStyle(shadow = LyricTextShadow)
                 )
             }
         }
