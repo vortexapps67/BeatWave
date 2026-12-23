@@ -39,6 +39,7 @@ BeatWave started as a fork of [CONVX](https://github.com/cosmictaserdev-creator/
 * **Full YT Music catalog:** ad-free streaming and background playback with full notification/lock-screen controls.
 * **Offline downloads:** cache tracks locally with smart storage management.
 * **Lossless/high-quality audio** and a built-in equalizer.
+* **Sleep timer:** pause playback after a chosen duration or at the end of the current song, with quick 15, 30, 45, 60, and 90-minute presets.
 
 ### Lyrics & Social
 * **Synced, karaoke-style lyrics** with word-by-word highlighting.

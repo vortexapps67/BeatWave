@@ -300,6 +300,7 @@ fun Queue(
 
     var showSleepTimerDialog by remember { mutableStateOf(false) }
     var sleepTimerValue by remember { mutableFloatStateOf(30f) }
+    val sleepTimerPresets = listOf(15, 30, 45, 60, 90)
     val sleepTimerEnabled = remember(
         playerConnection.service.sleepTimer.triggerTime,
         playerConnection.service.sleepTimer.pauseWhenSongEnd
@@ -701,6 +702,28 @@ fun Queue(
 
                             Spacer(Modifier.height(8.dp))
 
+                            FlowRow(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                sleepTimerPresets.forEach { preset ->
+                                    OutlinedButton(
+                                        onClick = { sleepTimerValue = preset.toFloat() }
+                                    ) {
+                                        Text(
+                                            text = pluralStringResource(
+                                                R.plurals.minute_short,
+                                                preset,
+                                                preset
+                                            )
+                                        )
+                                    }
+                                }
+                            }
+
+                            Spacer(Modifier.height(8.dp))
+
                             OutlinedButton(
                                 onClick = {
                                     showSleepTimerDialog = false
@@ -708,6 +731,18 @@ fun Queue(
                                 }
                             ) {
                                 Text(stringResource(R.string.end_of_song))
+                            }
+
+                            if (sleepTimerEnabled) {
+                                Spacer(Modifier.height(8.dp))
+                                OutlinedButton(
+                                    onClick = {
+                                        showSleepTimerDialog = false
+                                        playerConnection.service.sleepTimer.clear()
+                                    }
+                                ) {
+                                    Text(stringResource(R.string.cancel_sleep_timer))
+                                }
                             }
                         }
                     }
